@@ -155,6 +155,7 @@ import android.net.NetworkPolicyManager;
 import android.os.Handler;
 import android.os.Process;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.util.ArraySet;
 import android.util.Slog;
 import android.util.SparseBooleanArray;
@@ -2051,6 +2052,26 @@ public abstract class OomAdjuster {
         state.setCurRawProcState(procState);
     }
 
+    // Google Play services' background work gets the restricted cpuset (the
+    // little cores AOSP gives bound services while the screen is off) with the
+    // screen on too: syncs, phenotype, telemetry and module updates run there
+    // at a slightly lower priority. Its push and location process keeps its
+    // normal placement, and a GMS process an app on screen is bound to, or one
+    // running its own foreground service, has a proc state below
+    // BOUND_FOREGROUND_SERVICE and is left alone. Off: persist.sys.yuki.gms_relax=false.
+    private static final String GMS_PACKAGE = "com.google.android.gms";
+    private static final String GMS_PERSISTENT = "com.google.android.gms.persistent";
+    private static final String PROP_GMS_RELAX = "persist.sys.yuki.gms_relax";
+
+    private static boolean isGmsBackgroundProcess(String processName) {
+        if (processName == null || !processName.startsWith(GMS_PACKAGE)) return false;
+        if (processName.length() != GMS_PACKAGE.length()) {
+            char c = processName.charAt(GMS_PACKAGE.length());
+            if (c != '.' && c != ':') return false;
+        }
+        return !processName.equals(GMS_PERSISTENT);
+    }
+
     @GuardedBy({"mServiceLock", "mProcLock"})
     protected void setIntermediateSchedGroupLSP(ProcessRecordInternal state,
             @SchedGroup int schedGroup) {
@@ -2062,6 +2083,14 @@ public abstract class OomAdjuster {
             if (schedGroup > SCHED_GROUP_RESTRICTED) {
                 schedGroup = SCHED_GROUP_RESTRICTED;
             }
+        }
+
+        if (schedGroup == SCHED_GROUP_DEFAULT
+                && state.getCurProcState() >= PROCESS_STATE_BOUND_FOREGROUND_SERVICE
+                && !state.getScheduleLikeTopApp()
+                && isGmsBackgroundProcess(state.processName)
+                && SystemProperties.getBoolean(PROP_GMS_RELAX, true)) {
+            schedGroup = SCHED_GROUP_RESTRICTED;
         }
 
         state.setCurrentSchedulingGroup(schedGroup);
