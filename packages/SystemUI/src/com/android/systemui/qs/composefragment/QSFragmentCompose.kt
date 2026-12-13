@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -272,10 +273,58 @@ constructor(
 
     @Composable
     private fun Content(modifier: Modifier = Modifier) {
+        val context = LocalContext.current
+        val yukiGlass = com.android.systemui.qs.shared.style.rememberYukiGlassSnapshot(context)
+        val baseShadeBlurPx =
+            remember(context) {
+                context.resources.getDimensionPixelSize(R.dimen.max_shade_window_blur_radius)
+            }
+        val effectiveShadeBlurPx =
+            if (yukiGlass.effectiveQsMode == com.android.internal.util.custom.YukiGlassConfig.MODE_OFF) {
+                0
+            } else {
+                (baseShadeBlurPx * yukiGlass.intensityScale).fastRoundToInt()
+            }
+        val qsGlassMode = yukiGlass.effectiveQsMode
+        val useTileGlassClip =
+            yukiGlass.qsTiles &&
+                effectiveShadeBlurPx > 0 &&
+                (qsGlassMode == com.android.internal.util.custom.YukiGlassConfig.MODE_FROSTED ||
+                    qsGlassMode == com.android.internal.util.custom.YukiGlassConfig.MODE_LIQUID)
+        SideEffect { containerView?.useGlassClipBounds = useTileGlassClip }
+        val isGlassVisible = viewModel.isQsVisibleAndAnyShadeExpanded && !viewModel.showingMirror
+        val glassAlpha: () -> Float =
+            remember(viewModel) {
+                {
+                    if (!viewModel.isQsVisibleAndAnyShadeExpanded || viewModel.showingMirror) {
+                        0f
+                    } else {
+                        val expansionAlpha =
+                            if (viewModel.isTransitioningToFullShade) {
+                                com.android.systemui.animation.ShadeInterpolation.getContentAlpha(
+                                    viewModel.lockscreenToShadeProgress
+                                )
+                            } else if (viewModel.isKeyguardState) {
+                                1f
+                            } else {
+                                com.android.systemui.animation.ShadeInterpolation.getContentAlpha(
+                                    viewModel.panelExpansionFraction
+                                )
+                            }
+                        (viewModel.viewAlpha * expansionAlpha).coerceIn(0f, 1f)
+                    }
+                }
+            }
         PlatformTheme(isDarkTheme = if (notificationShadeBlur()) isSystemInDarkTheme() else true) {
-            ProvideShortcutHelperIndication(interactionsConfig = interactionsConfig()) {
-                Box(
-                    modifier =
+            CompositionLocalProvider(
+                com.android.systemui.qs.shared.style.LocalYukiGlassSnapshot provides yukiGlass,
+                com.android.systemui.qs.shared.style.LocalYukiShadeBlurRadiusPx provides
+                    effectiveShadeBlurPx,
+                com.android.systemui.qs.shared.style.LocalYukiGlassVisible provides isGlassVisible,
+                com.android.systemui.qs.shared.style.LocalYukiGlassAlpha provides glassAlpha,
+            ) {
+                ProvideShortcutHelperIndication(interactionsConfig = interactionsConfig()) {
+                    Box(
                         modifier
                             .layout { measurable, constraints ->
                                 measurable.measure(constraints).run {
@@ -301,7 +350,8 @@ constructor(
                             // by the composables.
                             .thenIf(viewModel.showingMirror) { Modifier.gesturesDisabled() }
                 ) {
-                    CollapsableQuickSettingsSTL()
+                        CollapsableQuickSettingsSTL()
+                    }
                 }
             }
         }
@@ -561,6 +611,7 @@ constructor(
         visible: Boolean,
         fullWidth: Boolean,
     ) {
+        containerView?.fullWidthClip = fullWidth
         containerView?.clipData =
             visible to
                 NotificationScrimClipParams(
@@ -1205,6 +1256,27 @@ private class FrameLayoutTouchPassthrough(
 
     private val _clipData = MutableStateFlow(false to NotificationScrimClipParams())
 
+    private val renderNodeClipRect = Rect()
+    private var renderNodeClipActive = false
+    private var lastRenderNodeClipRight = -1
+    private var lastRenderNodeClipBottom = -1
+
+    var fullWidthClip: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                updateRenderNodeClipBounds()
+            }
+        }
+
+    var useGlassClipBounds: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                updateRenderNodeClipBounds()
+            }
+        }
+
     // [first] is enabled and [second] is the clipping params
     var clipData
         get() = _clipData.value
@@ -1212,6 +1284,7 @@ private class FrameLayoutTouchPassthrough(
             if (_clipData.value != value) {
                 _clipData.value = value
                 dirtyClipData = true
+                updateRenderNodeClipBounds()
                 invalidate()
             }
         }
@@ -1250,6 +1323,48 @@ private class FrameLayoutTouchPassthrough(
                 Path.Direction.CW,
             )
         }
+    }
+
+    private fun updateRenderNodeClipBounds() {
+        val (enabled, params) = clipData
+        if (useGlassClipBounds && enabled && fullWidthClip && width > 0 && height > 0
+            && params.leftInset == 0 && params.rightInset == 0
+            && params.bottom > params.top
+        ) {
+            // Mirror the notification scrim top into View.clipBounds so HWUI's
+            // DamageAccumulator::computeCurrentClip trims descendant QS tile
+            // BackgroundBlurDrawables on RenderThread at the exact scrim boundary.
+            val clipBottom = (params.top - translationY).toInt().coerceIn(0, height)
+            if (clipBottom < height) {
+                if (!renderNodeClipActive
+                    || lastRenderNodeClipRight != width
+                    || lastRenderNodeClipBottom != clipBottom
+                ) {
+                    renderNodeClipRect.set(0, 0, width, clipBottom)
+                    clipBounds = renderNodeClipRect
+                    renderNodeClipActive = true
+                    lastRenderNodeClipRight = width
+                    lastRenderNodeClipBottom = clipBottom
+                }
+                return
+            }
+        }
+        if (renderNodeClipActive) {
+            clipBounds = null
+            renderNodeClipActive = false
+            lastRenderNodeClipRight = -1
+            lastRenderNodeClipBottom = -1
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateRenderNodeClipBounds()
+    }
+
+    override fun setTranslationY(translationY: Float) {
+        super.setTranslationY(translationY)
+        updateRenderNodeClipBounds()
     }
 
     override fun dispatchDraw(canvas: Canvas) {

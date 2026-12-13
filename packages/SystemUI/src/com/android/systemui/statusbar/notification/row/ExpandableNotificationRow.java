@@ -4708,6 +4708,18 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
     }
 
     @Override
+    protected boolean usesBlurredBackground() {
+        final boolean headsUp = !mOnKeyguard && (isPinned() || mHeadsupDisappearRunning);
+        if (mBackgroundNormal != null) {
+            mBackgroundNormal.setHeadsUpGlass(headsUp);
+        }
+        return super.usesBlurredBackground()
+                || (headsUp && usesTransparentBackground()
+                        && com.android.systemui.Flags.lockscreenBlurForNotifications());
+
+    }
+
+    @Override
     protected boolean usesTransparentBackground() {
         // Row background should be opaque when it's displayed as a heads-up notification or
         // displayed on keyguard.

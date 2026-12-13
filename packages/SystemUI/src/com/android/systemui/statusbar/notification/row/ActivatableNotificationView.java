@@ -372,13 +372,32 @@ public abstract class ActivatableNotificationView extends ExpandableOutlineView 
     }
 
     protected boolean usesBlurredBackground() {
-        return usesTransparentBackground() && lockscreenBlurForNotifications();
+        if (!usesTransparentBackground()) {
+            return false;
+        }
+        final com.android.systemui.statusbar.YukiGlassSnapshot glass =
+                com.android.systemui.statusbar.YukiGlassController.get(getContext()).getCurrent();
+        if (glass.getEffectiveShadeMode()
+                == com.android.internal.util.custom.YukiGlassConfig.MODE_OFF) {
+            return false;
+        }
+        if (glass.getNotifCards() && lockscreenBlurForNotifications()) {
+            return true;
+        }
+        return mOnKeyguard && lockscreenBlurForNotifications();
     }
 
     protected boolean usesTransparentBackground() {
+        final com.android.systemui.statusbar.YukiGlassSnapshot glass =
+                com.android.systemui.statusbar.YukiGlassController.get(getContext()).getCurrent();
+        if (glass.getEffectiveShadeMode()
+                == com.android.internal.util.custom.YukiGlassConfig.MODE_OFF) {
+            return false;
+        }
         return mIsBlurSupported && notificationRowTransparency()
                 && (!mOnKeyguard || lockscreenBlurForNotifications());
     }
+
 
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {

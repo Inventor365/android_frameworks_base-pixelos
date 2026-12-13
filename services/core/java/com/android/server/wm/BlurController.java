@@ -16,7 +16,6 @@
 
 package com.android.server.wm;
 
-import static android.os.PowerManager.THERMAL_STATUS_SEVERE;
 import static android.view.CrossWindowBlurListeners.CROSS_WINDOW_BLUR_SUPPORTED;
 
 import android.content.BroadcastReceiver;
@@ -47,8 +46,8 @@ final class BlurController {
     private final Object mLock = new Object();
     private volatile boolean mBlurEnabled;
     private boolean mInPowerSaveMode;
-    private boolean mDisabledByThermal;
     private boolean mBlurDisabledSetting;
+    private volatile boolean mYukiGlassEnabled;
     private boolean mTunnelModeEnabled = false;
 
     private TunnelModeEnabledListener mTunnelModeListener =
@@ -92,11 +91,22 @@ final class BlurController {
                 });
         mBlurDisabledSetting = getBlurDisabledSetting();
 
-        powerManager.addThermalStatusListener((status) -> {
-            mDisabledByThermal = status >= THERMAL_STATUS_SEVERE;
-            updateBlurEnabled();
-        });
-        mDisabledByThermal = powerManager.getCurrentThermalStatus() >= THERMAL_STATUS_SEVERE;
+        context.getContentResolver().registerContentObserver(
+                Settings.Secure.getUriFor(
+                        com.android.internal.util.custom.YukiGlassConfig.KEY_ENABLED),
+                false,
+                new ContentObserver(null) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        super.onChange(selfChange);
+                        mYukiGlassEnabled = com.android.internal.util.custom.YukiGlassConfig
+                                .isEnabled(mContext.getContentResolver());
+                        updateBlurEnabled();
+                    }
+                },
+                android.os.UserHandle.USER_ALL);
+        mYukiGlassEnabled = com.android.internal.util.custom.YukiGlassConfig
+                .isEnabled(mContext.getContentResolver());
 
         TunnelModeEnabledListener.register(mTunnelModeListener);
 
@@ -121,7 +131,7 @@ final class BlurController {
     private void updateBlurEnabled() {
         synchronized (mLock) {
             final boolean newEnabled = CROSS_WINDOW_BLUR_SUPPORTED && !mBlurDisabledSetting
-                    && !mInPowerSaveMode && !mTunnelModeEnabled && !mDisabledByThermal;
+                    && !mInPowerSaveMode && !mTunnelModeEnabled && mYukiGlassEnabled;
             if (mBlurEnabled == newEnabled) {
                 return;
             }
