@@ -236,6 +236,8 @@ import android.os.UserHandle;
 import android.os.UserManager;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.pocket.IPocketService;
+import android.pocket.PocketManager;
 import android.os.allowlist.AllowlistManager;
 import android.os.allowlist.IAllowlistService;
 import android.os.flagging.ConfigInfrastructureFrameworkInitializer;
@@ -1290,6 +1292,19 @@ public final class SystemServiceRegistry {
                 IBinder iBinder = ServiceManager.getServiceOrThrow(Context.USAGE_STATS_SERVICE);
                 IUsageStatsManager service = IUsageStatsManager.Stub.asInterface(iBinder);
                 return new UsageStatsManager(ctx.getOuterContext(), service);
+            }});
+
+        registerService(Context.POCKET_SERVICE, PocketManager.class,
+                new CachedServiceFetcher<PocketManager>() {
+            @Override
+            public PocketManager createService(ContextImpl ctx) {
+                if (!ctx.getResources().getBoolean(
+                        com.android.internal.R.bool.config_pocketModeSupported)) {
+                    return null;
+                }
+                IBinder binder = ServiceManager.getService(Context.POCKET_SERVICE);
+                IPocketService service = IPocketService.Stub.asInterface(binder);
+                return new PocketManager(ctx.getOuterContext(), service);
             }});
 
         registerService(Context.PERSISTENT_DATA_BLOCK_SERVICE, PersistentDataBlockManager.class,

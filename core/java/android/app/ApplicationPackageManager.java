@@ -179,6 +179,10 @@ import java.util.function.Function;
 public class ApplicationPackageManager extends PackageManager {
     private static final String TAG = "ApplicationPackageManager";
     private static final boolean DEBUG_ICONS = false;
+    private static final String PACKAGE_PLAY_STORE = "com.android.vending";
+    private static final String PACKAGE_YOUTUBE = "com.google.android.youtube";
+    private static final String PACKAGE_YOUTUBE_MUSIC = "com.google.android.apps.youtube.music";
+    private static final String PROPERTY_MANAGED_STORE_UPDATES = "persist.sys.revan.mod";
 
     private static final int DEFAULT_EPHEMERAL_COOKIE_MAX_SIZE_BYTES = 16384; // 16KB
 
@@ -218,6 +222,8 @@ public class ApplicationPackageManager extends PackageManager {
 
     // Spoof setting caches — refreshed by ContentObserver, avoids per-call Settings reads
     private static volatile boolean sPhotosSpoofEnabled = true;
+    private static volatile boolean sTensorGlobalEnabled = false;
+    private static volatile Set<String> sTensorTargets = null;
     private static boolean sSpoofObserverRegistered = false;
 
     UserManager getUserManager() {
@@ -289,6 +295,9 @@ public class ApplicationPackageManager extends PackageManager {
     @Override
     public PackageInfo getPackageInfoAsUser(String packageName, PackageInfoFlags flags, int userId)
             throws NameNotFoundException {
+        if (shouldHideManagedPackage(packageName)) {
+            throw new NameNotFoundException(packageName);
+        }
         PackageInfo pi =
                 getPackageInfoAsUserCached(
                         packageName,
@@ -551,6 +560,9 @@ public class ApplicationPackageManager extends PackageManager {
     @Override
     public ApplicationInfo getApplicationInfoAsUser(String packageName, ApplicationInfoFlags flags,
             int userId) throws NameNotFoundException {
+        if (shouldHideManagedPackage(packageName)) {
+            throw new NameNotFoundException(packageName);
+        }
         ApplicationInfo ai = getApplicationInfoAsUserCached(
                         packageName,
                         updateFlagsForApplication(flags.getValue(), userId),
@@ -796,12 +808,35 @@ public class ApplicationPackageManager extends PackageManager {
             if (parceledList == null) {
                 return new FeatureInfo[0];
             }
-            final List<FeatureInfo> list = parceledList.getList();
-            final FeatureInfo[] res = new FeatureInfo[list.size()];
-            for (int i = 0; i < res.length; i++) {
-                res[i] = list.get(i);
+            final List<FeatureInfo> list = new ArrayList<>(parceledList.getList());
+
+            // Inject Tensor features when toggle is enabled for target package
+            final String callingPkg = ActivityThread.currentPackageName();
+            final Set<String> targets = sTensorTargets;
+            final boolean forceTensor = !IS_TENSOR_DEVICE
+                    && sTensorGlobalEnabled
+                    && callingPkg != null
+                    && targets != null
+                    && targets.contains(callingPkg);
+
+            if (forceTensor) {
+                for (String feature : FEATURES_TENSOR) {
+                    boolean exists = false;
+                    for (FeatureInfo fi : list) {
+                        if (feature.equals(fi.name)) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) {
+                        FeatureInfo fi = new FeatureInfo();
+                        fi.name = feature;
+                        fi.version = 0;
+                        list.add(fi);
+                    }
+                }
             }
-            return res;
+            return list.toArray(new FeatureInfo[0]);
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
         }
@@ -843,13 +878,13 @@ public class ApplicationPackageManager extends PackageManager {
                 }
             };
 
-    private static final ArraySet<String> sTensorFeatureApps = new ArraySet<>(Arrays.asList(
+    private static final ArraySet<String> PRIV_PKGS = new ArraySet<>(Arrays.asList(
             "com.google.android.googlequicksearchbox",
+            "com.google.android.apps.photos",
             "com.google.android.apps.pixel.agent",
-            "com.google.android.apps.pixel.creativeassistant",
-            "com.google.android.dialer"));
+            "com.google.android.apps.pixel.creativeassistant"));
 
-    private static final ArraySet<String> featuresPixel = new ArraySet<>(Arrays.asList(
+    private static final ArraySet<String> FEATURES_PIXEL = new ArraySet<>(Arrays.asList(
             "com.google.android.apps.photos.PIXEL_2019_PRELOAD",
             "com.google.android.apps.photos.PIXEL_2019_MIDYEAR_PRELOAD",
             "com.google.android.apps.photos.PIXEL_2018_PRELOAD",
@@ -865,7 +900,7 @@ public class ApplicationPackageManager extends PackageManager {
             "com.google.android.feature.GOOGLE_BUILD",
             "com.google.android.feature.GOOGLE_EXPERIENCE"));
 
-    private static final ArraySet<String> featuresPixelOthers = new ArraySet<>(Arrays.asList(
+    private static final ArraySet<String> FEATURES_PIXEL_OTHERS = new ArraySet<>(Arrays.asList(
             "com.google.android.feature.ASI",
             "com.google.android.feature.ANDROID_ONE_EXPERIENCE",
             "com.google.android.feature.GOOGLE_FI_BUNDLED",
@@ -884,7 +919,7 @@ public class ApplicationPackageManager extends PackageManager {
             "com.google.android.feature.CONTEXTUAL_SEARCH",
             "com.google.android.feature.D2D_CABLE_MIGRATION_FEATURE"));
 
-    private static final ArraySet<String> featuresTensor = new ArraySet<>(Arrays.asList(
+    private static final ArraySet<String> FEATURES_TENSOR = new ArraySet<>(Arrays.asList(
             "com.google.android.feature.PIXEL_2026_EXPERIENCE",
             "com.google.android.feature.PIXEL_2026_MIDYEAR_EXPERIENCE",
             "com.google.android.feature.PIXEL_2025_EXPERIENCE",
@@ -897,16 +932,67 @@ public class ApplicationPackageManager extends PackageManager {
             "com.google.android.feature.PIXEL_2022_MIDYEAR_EXPERIENCE",
             "com.google.android.feature.PIXEL_2021_EXPERIENCE"));
 
-    private static final ArraySet<String> featuresNexus = new ArraySet<>(Arrays.asList(
+    private static final ArraySet<String> FEATURES_NEXUS = new ArraySet<>(Arrays.asList(
             "com.google.android.apps.photos.NEXUS_PRELOAD",
             "com.google.android.apps.photos.nexus_preload",
             "com.google.android.feature.PIXEL_EXPERIENCE",
             "com.google.android.feature.GOOGLE_BUILD",
             "com.google.android.feature.GOOGLE_EXPERIENCE"));
 
+    private static final ArraySet<String> TENSOR_CODENAMES = new ArraySet<>(Arrays.asList(
+            "formosan", "yogi", "kodiak", "grizzly", "cubs",
+            "stallion", "blazer", "frankel", "mustang", "rango",
+            "tegu", "comet", "komodo", "caiman", "tokay",
+            "akita", "husky", "shiba", "felix", "tangorpro",
+            "lynx", "cheetah", "panther", "bluejay", "oriole", "raven"));
+
+    private static final boolean IS_TENSOR_DEVICE = TENSOR_CODENAMES.contains(
+            SystemProperties.get("ro.product.device", Build.DEVICE));
+
     @Override
     @RavenwoodRedirect
     public boolean hasSystemFeature(String name, int version) {
+        final String pkg = ActivityThread.currentPackageName();
+
+        if (name != null && pkg != null && PRIV_PKGS.contains(pkg)) {
+            final boolean photosSpoof = !Process.isIsolated()
+                    && "com.google.android.apps.photos".equals(pkg)
+                    && sPhotosSpoofEnabled;
+            if (photosSpoof) {
+                if (FEATURES_PIXEL.contains(name)) return false;
+                if (FEATURES_PIXEL_OTHERS.contains(name)) return true;
+                if (FEATURES_TENSOR.contains(name)) return false;
+                if (FEATURES_NEXUS.contains(name)) return true;
+            } else {
+                if (FEATURES_PIXEL.contains(name)) return true;
+                if (FEATURES_PIXEL_OTHERS.contains(name)) return true;
+                if (FEATURES_TENSOR.contains(name)) return true;
+                if (FEATURES_NEXUS.contains(name)) return true;
+            }
+        }
+
+        if (name != null && FEATURES_TENSOR.contains(name)) {
+            // Do not interfere with real Tensor devices
+            if (IS_TENSOR_DEVICE) {
+                return mHasSystemFeatureCache.query(
+                        new HasSystemFeatureQuery(name, version));
+            }
+            final Set<String> targets = sTensorTargets;
+            if (sTensorGlobalEnabled
+                    && pkg != null
+                    && targets != null
+                    && targets.contains(pkg)) {
+                return true;
+            }
+            return mHasSystemFeatureCache.query(
+                    new HasSystemFeatureQuery(name, version));
+        }
+
+        if (name != null && (FEATURES_NEXUS.contains(name) || FEATURES_PIXEL.contains(name)
+                || FEATURES_PIXEL_OTHERS.contains(name))) {
+            return true;
+        }
+
         // We check for system features in the following order:
         //    * Build time-defined system features (constant, very efficient)
         //    * SDK-defined system features (cached at process start, very efficient)
@@ -923,21 +1009,6 @@ public class ApplicationPackageManager extends PackageManager {
             if (maybeHasSystemFeature != null) {
                 return maybeHasSystemFeature;
             }
-        }
-
-        final String packageName = ActivityThread.currentPackageName();
-        final boolean isPhotos = "com.google.android.apps.photos".equals(packageName);
-        if (isPhotos && !Process.isIsolated() && sPhotosSpoofEnabled) {
-            if (featuresPixel.contains(name) || featuresTensor.contains(name)) {
-                return false;
-            }
-        } else if (featuresTensor.contains(name)
-                && (isPhotos || sTensorFeatureApps.contains(packageName))) {
-            return true;
-        }
-        if (featuresNexus.contains(name) || featuresPixel.contains(name)
-                || featuresPixelOthers.contains(name)) {
-            return true;
         }
         return mHasSystemFeatureCache.query(new HasSystemFeatureQuery(name, version));
     }
@@ -1297,6 +1368,19 @@ public class ApplicationPackageManager extends PackageManager {
         sGetPackagesForUidCache.invalidateCache();
     }
 
+    private boolean shouldHideManagedPackage(@Nullable String packageName) {
+        return shouldHideManagedPackages() && isManagedPackage(packageName);
+    }
+
+    private boolean shouldHideManagedPackages() {
+        return SystemProperties.getBoolean(PROPERTY_MANAGED_STORE_UPDATES, true)
+                && PACKAGE_PLAY_STORE.equals(mContext.getOpPackageName());
+    }
+
+    private static boolean isManagedPackage(@Nullable String packageName) {
+        return PACKAGE_YOUTUBE.equals(packageName) || PACKAGE_YOUTUBE_MUSIC.equals(packageName);
+    }
+
     @Override
     public String getNameForUid(int uid) {
         try {
@@ -1447,7 +1531,12 @@ public class ApplicationPackageManager extends PackageManager {
             if (parceledList == null) {
                 return Collections.emptyList();
             }
-            return parceledList.getList();
+
+            List<PackageInfo> res = parceledList.getList();
+            if (shouldHideManagedPackages()) {
+                res.removeIf(pi -> pi != null && isManagedPackage(pi.packageName));
+            }
+            return res;
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
         }
@@ -1483,7 +1572,11 @@ public class ApplicationPackageManager extends PackageManager {
             if (parceledList == null) {
                 return Collections.emptyList();
             }
-            return parceledList.getList();
+            List<ApplicationInfo> res = parceledList.getList();
+            if (shouldHideManagedPackages()) {
+                res.removeIf(ai -> ai != null && isManagedPackage(ai.packageName));
+            }
+            return res;
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
         }
@@ -2393,6 +2486,13 @@ public class ApplicationPackageManager extends PackageManager {
         final ContentResolver cr = mContext.getContentResolver();
         final Runnable refresh = () -> {
             try {
+                sTensorGlobalEnabled = Settings.Secure.getInt(
+                        cr, Settings.Secure.PI_TENSOR_SPOOF, 0) == 1;
+                final String raw = Settings.Secure.getString(
+                        cr, Settings.Secure.TENSOR_TARGETS);
+                sTensorTargets = (raw == null || raw.isEmpty())
+                        ? Collections.emptySet()
+                        : new ArraySet<>(Arrays.asList(raw.split(",")));
                 sPhotosSpoofEnabled = Settings.Secure.getInt(
                         cr, Settings.Secure.PI_PHOTOS_SPOOF, 1) == 1;
             } catch (Throwable t) {
@@ -2405,6 +2505,10 @@ public class ApplicationPackageManager extends PackageManager {
                 @Override
                 public void onChange(boolean selfChange) { refresh.run(); }
             };
+            cr.registerContentObserver(
+                    Settings.Secure.getUriFor(Settings.Secure.PI_TENSOR_SPOOF), false, observer);
+            cr.registerContentObserver(
+                    Settings.Secure.getUriFor(Settings.Secure.TENSOR_TARGETS), false, observer);
             cr.registerContentObserver(
                     Settings.Secure.getUriFor(Settings.Secure.PI_PHOTOS_SPOOF), false, observer);
         } catch (Throwable t) {

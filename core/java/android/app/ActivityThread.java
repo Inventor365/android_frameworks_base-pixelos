@@ -195,6 +195,7 @@ import android.se.omapi.SeFrameworkInitializer;
 import android.se.omapi.SeServiceManager;
 import android.security.NetworkSecurityPolicy;
 import android.security.net.config.NetworkSecurityConfigProvider;
+import android.security.gameprops.GamePropsSpoofService;
 import android.security.pif.PlayIntegritySpoofService;
 import android.system.ErrnoException;
 import android.telephony.TelephonyFrameworkInitializer;
@@ -8186,6 +8187,8 @@ public final class ActivityThread extends ClientTransactionHandler
         final ContextImpl appContext = ContextImpl.createAppContext(this, data.info);
         mConfigurationController.updateLocaleListFromAppContext(appContext);
 
+        GamePropsSpoofService.getInstance().spoofForPackage(data.appInfo.packageName, appContext);
+
         if (PlayIntegritySpoofService.isTargetProcess(data.processName)) {
             PlayIntegritySpoofService pifService = PlayIntegritySpoofService.getInstance();
             if (pifService.shouldSpoof(data.processName)) {
@@ -8286,6 +8289,9 @@ public final class ActivityThread extends ClientTransactionHandler
 
         long timestampApplicationOnCreateNs = 0;
         try {
+            com.android.internal.util.custom.PixelLauncherHookBootstrap.maybeInit(
+                    appContext, data.appInfo, data.processName, data.info.getClassLoader());
+
             // If the app is being launched for full backup or restore, bring it up in
             // a restricted environment with the base application class.
             app = data.info.makeApplicationInner(data.restrictedBackupMode, null);

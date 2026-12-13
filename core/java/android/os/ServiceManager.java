@@ -162,6 +162,24 @@ public final class ServiceManager {
     }
 
     /**
+     * Resolves a service directly via the binder context object, bypassing
+     * process-local {@code sCache} and {@code sServiceManager} caches.
+     *
+     * @hide
+     */
+    public static IBinder getServiceDirect(String name) {
+        try {
+            IServiceManager sm = ServiceManagerNative.asInterface(
+                    Binder.allowBlocking(BinderInternal.getContextObject()));
+            IBinder binder = sm.getService2(name).getServiceWithMetadata().service;
+            return binder != null ? Binder.allowBlocking(binder) : null;
+        } catch (RemoteException e) {
+            Log.e(TAG, "error in getServiceDirect", e);
+        }
+        return null;
+    }
+
+    /**
      * Returns a reference to a service with the given name, or throws
      * {@link ServiceNotFoundException} if none is found.
      *

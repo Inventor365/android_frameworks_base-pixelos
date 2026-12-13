@@ -165,6 +165,7 @@ import com.android.server.storage.ImmutableVolumeInfo;
 import com.android.server.storage.StorageSessionController;
 import com.android.server.storage.StorageSessionController.ExternalStorageServiceException;
 import com.android.server.storage.WatchedVolumeInfo;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.utils.Watchable;
 import com.android.server.utils.WatchedArrayMap;
 import com.android.server.utils.Watcher;
@@ -1777,7 +1778,7 @@ class StorageManagerService extends IStorageManager.Stub
         if (vol.getType() == VolumeInfo.TYPE_EMULATED) {
             if (newState != VolumeInfo.STATE_MOUNTED) {
                 mFuseMountedUser.remove(vol.getMountUserId());
-            } else if (mVoldAppDataIsolationEnabled){
+            } else if (mVoldAppDataIsolationEnabled || isAltVoldIsolationActive()) {
                 final int userId = vol.getMountUserId();
                 // Async remount app storage so it won't block the main thread.
                 new Thread(() -> {
@@ -1821,6 +1822,11 @@ class StorageManagerService extends IStorageManager.Stub
                 }).start();
             }
         }
+    }
+
+    private static boolean isAltVoldIsolationActive() {
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        return appHide != null && appHide.shouldForceAltVoldAppDataIsolation();
     }
 
     private void onVolumeStateChangedAsync(WatchedVolumeInfo vol, int oldState, int newState) {
@@ -2445,6 +2451,14 @@ class StorageManagerService extends IStorageManager.Stub
         for (Entry<Integer, String> entry : pidPkgMap.entrySet()) {
             final int pid = entry.getKey();
             final String packageName = entry.getValue();
+            final AppHidePolicyService appHide = AppHidePolicyService.get();
+            if (appHide != null && appHide.shouldForceAltVoldAppDataIsolation()) {
+                if (appHide.isVoldIsolationExcluded(packageName)
+                        || (appHide.shouldSkipSystemAppDataIsolation()
+                                && appHide.isSystemPackage(packageName))) {
+                    continue;
+                }
+            }
             Slog.i(TAG, "Remounting storage for pid: " + pid);
             final String[] sharedPackages =
                     mPmInternal.getSharedUserPackagesForPackage(packageName, userId);

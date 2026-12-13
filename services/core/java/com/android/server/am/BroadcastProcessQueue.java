@@ -43,6 +43,7 @@ import android.util.TimeUtils;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.os.SomeArgs;
 import com.android.server.am.psc.Constants.SchedGroup;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 
 import dalvik.annotation.optimization.NeverCompile;
 
@@ -276,7 +277,19 @@ class BroadcastProcessQueue {
         }
     }
 
+    private static void filterHiddenBroadcastTarget(@NonNull BroadcastRecord record) {
+        if (record.callerPackage == null || record.targetComp == null) return;
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null && appHide.shouldHideActivityLaunch(
+                record.callerPackage, record.targetComp.getPackageName())) {
+            record.intent.setComponent(null);
+            record.intent.setPackage("com.android.invalid."
+                    + Integer.toHexString(System.identityHashCode(record)));
+        }
+    }
+
     public void enqueueOutgoingBroadcast(@NonNull BroadcastRecord record) {
+        filterHiddenBroadcastTarget(record);
         mOutgoingBroadcasts.add(record);
     }
 
@@ -315,6 +328,7 @@ class BroadcastProcessQueue {
     @Nullable
     public BroadcastRecord enqueueOrReplaceBroadcast(@NonNull BroadcastRecord record,
             int recordIndex, @NonNull BroadcastConsumer deferredStatesApplyConsumer) {
+        filterHiddenBroadcastTarget(record);
         // Ignore FLAG_RECEIVER_REPLACE_PENDING if the sender specified the policy using the
         // BroadcastOptions delivery group APIs.
         if (record.isReplacePending()

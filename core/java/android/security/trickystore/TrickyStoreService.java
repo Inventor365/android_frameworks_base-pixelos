@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2025-2026 AxionOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +19,7 @@ package android.security.trickystore;
 import android.app.ActivityManager;
 import android.app.IActivityManager;
 import android.os.Binder;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.security.keystore.KeyGenParameterSpec;
@@ -77,7 +79,7 @@ public class TrickyStoreService {
     }
 
     // Kill switch for the background keybox revocation check (network, 24h cooldown,
-    // logging-only: it never changes keybox state).
+    // logging-only: it never changes keybox state). Evolver runs its own check.
     private static final boolean ENABLE_REVOCATION_CHECK = true;
 
     // Publish package policy atomically. An attestation cannot see half a refresh.
@@ -104,11 +106,14 @@ public class TrickyStoreService {
     private static final long CACHE_TRUST_WINDOW_MS = 7L * 24 * 60 * 60 * 1000L;
     private static final java.io.File REVOCATION_CACHE_FILE =
         new java.io.File("/data/system/trickystore/revocation_cache.json");
+    private static final java.io.File REVOCATION_CHECKED_FILE =
+        new java.io.File("/data/system/trickystore/revocation_checked_at");
+    private final Object mRevocationLock = new Object();
     private volatile PatchConfig mPatchConfig =
             new PatchConfig(null, Collections.emptyMap());
     // Attesting through a hooked process breaks STRONG — always skipped
     // regardless of what mode the target list has for them, and never
-    // auto-targeted by SpoofManager. Shared so the two can't drift apart.
+    // auto-targeted by AxSpoofManager. Shared so the two can't drift apart.
     public static final java.util.Set<String> XPOSED_PACKAGES = java.util.Set.of(
             "org.lsposed.manager",
             "io.github.lsposed.manager",
@@ -119,11 +124,49 @@ public class TrickyStoreService {
             "com.topjohnwu.lsplant.manager",
             "me.weishu.exposed"
     );
+    // Apps that don't run integrity checks against the bootloader, so targeting them only
+    // adds work: root managers and tools, and a few general Google and utility apps. Taken
+    // from Tricky Addon's "unnecessary apps" list as shipped in Duck-ToolBox. Not applied
+    // to an existing target list, only offered by Evolver's picker and skipped when
+    // AxSpoofManager auto-targets a new install. Xposed managers are in XPOSED_PACKAGES.
+    public static final java.util.Set<String> UNNECESSARY_PACKAGES = java.util.Set.of(
+            // Root managers
+            "com.topjohnwu.magisk",
+            "io.github.vvb2060.magisk",
+            "io.github.huskydg.magisk",
+            "me.weishu.kernelsu",
+            "com.rifsxd.ksunext",
+            "com.sukisu.ultra",
+            "me.bmax.apatch",
+            "me.garfieldhan.apatch.next",
+            // Root related tools
+            "com.termux",
+            "bin.mt.plus",
+            "bin.mt.plus.canary",
+            "xzr.konabess",
+            "io.github.a13e300.ksuwebui",
+            "moe.shizuku.privileged.api",
+            "com.dergoogler.mmrl",
+            "com.dergoogler.mmrl.wx",
+            // General apps
+            "org.swiftapps.swiftbackup",
+            "com.google.android.apps.docs.editors.docs",
+            "com.google.android.apps.docs.editors.sheets",
+            "com.google.android.apps.docs.editors.slides",
+            "com.google.android.keep",
+            "com.google.android.apps.maps",
+            "com.google.earth",
+            "com.google.android.apps.translate",
+            "com.android.chrome",
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "org.zwanoo.android.speedtest"
+    );
     // Default TrickyStore targets, in the same syntax as SPOOF_TRICKYSTORE_TARGET:
     // "pkg" is AUTO, "pkg?" leaf hack, "pkg!" cert generation, "pkg-" skip.
-    // SpoofManager writes this into a target setting that was never set, so a
-    // fresh install attests GMS and friends without anyone opening Settings, and
-    // the Settings reset and app picker read the same list rather than keeping a copy.
+    // AxSpoofManager writes this into a target setting that was never set, so a
+    // fresh install attests GMS and friends without anyone opening Evolver, and
+    // Evolver's reset and app picker read the same list rather than keeping a copy.
     public static final String DEFAULT_TARGET_LIST = String.join("\n",
             "android",
             // GMS and friends, AUTO mode
@@ -352,21 +395,40 @@ public class TrickyStoreService {
         }
     }
 
+    // KeyBoxManager accepts algorithm="ec", single quotes and extra attributes, so the
+    // structural pre-check has to as well.
+    private static final java.util.regex.Pattern KEY_ECDSA = java.util.regex.Pattern.compile(
+            "<Key\\s[^>]*?algorithm\\s*=\\s*[\"'](?:ecdsa|ec)[\"']",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern KEY_RSA = java.util.regex.Pattern.compile(
+            "<Key\\s[^>]*?algorithm\\s*=\\s*[\"']rsa[\"']",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
     private boolean isValidKeyboxXml(String xml) {
-        boolean hasEcdsa = xml.contains("<Key algorithm=\"ecdsa\">");
-        boolean hasRsa = xml.contains("<Key algorithm=\"rsa\">");
-        boolean hasId = xml.contains("<serial>") || xml.contains("DeviceID");
-        if (!hasEcdsa && !hasRsa) {
-            Log.e(TAG, "Keybox validation failed: no ECDSA or RSA key block found");
+        String problem = keyboxProblem(xml);
+        if (problem != null) {
+            Log.e(TAG, "Keybox validation failed: " + problem);
             return false;
         }
-        if (!hasId) {
-            Log.e(TAG, "Keybox validation failed: no identifier field (serial/DeviceID)");
-            return false;
-        }
-        if (!hasEcdsa) Log.w(TAG, "Keybox warning: missing ECDSA key block");
-        if (!hasRsa)   Log.w(TAG, "Keybox warning: missing RSA key block");
+        if (!KEY_ECDSA.matcher(xml).find()) Log.w(TAG, "Keybox warning: missing ECDSA key block");
+        if (!KEY_RSA.matcher(xml).find())   Log.w(TAG, "Keybox warning: missing RSA key block");
         return true;
+    }
+
+    /**
+     * Structural check of a keybox document before it is parsed.
+     *
+     * @return null if acceptable, otherwise a short reason
+     */
+    public static String keyboxProblem(String xml) {
+        if (xml == null) return "Keybox is empty";
+        if (!KEY_ECDSA.matcher(xml).find() && !KEY_RSA.matcher(xml).find()) {
+            return "No ECDSA or RSA key block";
+        }
+        if (!xml.contains("<serial>") && !xml.contains("DeviceID")) {
+            return "No serial or DeviceID";
+        }
+        return null;
     }
 
     private static String sha256(String text) {
@@ -379,7 +441,11 @@ public class TrickyStoreService {
         }
     }
 
-    private String decodeKeybox(String payload) {
+    /**
+     * Returns the keybox XML text of a payload that is either the XML itself or its base64
+     * encoding, or null if it is neither.
+     */
+    public static String decodeKeybox(String payload) {
         String trimmed = payload.trim();
         if (trimmed.startsWith("<")) {
             return trimmed;
@@ -456,18 +522,54 @@ public class TrickyStoreService {
         flushPatchSection(next, currentPackage, system, vendor, boot, all);
     }
 
-    private static String resolvePatchTemplate(String value) {
+    // YYYY-MM[-DD] where any field may be the literal YYYY / MM / DD placeholder.
+    private static final java.util.regex.Pattern PATCH_TEMPLATE = java.util.regex.Pattern
+            .compile("^(YYYY|\\d{4})-(MM|\\d{2})(?:-(DD|\\d{2}))?$");
+
+    /**
+     * Resolves the "today" keyword and YYYY/MM/DD placeholders against the current UTC
+     * date. A fixed day is clamped to the length of a placeholder-resolved month. Anything
+     * that isn't a template, including plain dates, is returned unchanged.
+     */
+    public static String resolvePatchTemplate(String value) {
         if (value == null) return null;
-        java.util.regex.Matcher m = java.util.regex.Pattern
-            .compile("^YYYY-MM-(\\d{2})$").matcher(value.trim());
-        if (!m.matches()) return value;
-        String day = m.group(1);
+        String v = value.trim();
         java.util.Calendar cal = java.util.Calendar.getInstance(
             java.util.TimeZone.getTimeZone("UTC"));
-        return String.format(java.util.Locale.US, "%04d-%02d-%s",
-            cal.get(java.util.Calendar.YEAR),
-            cal.get(java.util.Calendar.MONTH) + 1,
-            day);
+        int nowYear = cal.get(java.util.Calendar.YEAR);
+        int nowMonth = cal.get(java.util.Calendar.MONTH) + 1;
+        int nowDay = cal.get(java.util.Calendar.DAY_OF_MONTH);
+        if (v.equalsIgnoreCase("today")) {
+            return String.format(java.util.Locale.US, "%04d-%02d-%02d", nowYear, nowMonth, nowDay);
+        }
+        java.util.regex.Matcher m = PATCH_TEMPLATE.matcher(v);
+        if (!m.matches()) return value;
+        boolean yearTemplate = "YYYY".equals(m.group(1));
+        boolean monthTemplate = "MM".equals(m.group(2));
+        boolean dayTemplate = "DD".equals(m.group(3));
+        if (!yearTemplate && !monthTemplate && !dayTemplate) return value;
+
+        int year = yearTemplate ? nowYear : Integer.parseInt(m.group(1));
+        int month = monthTemplate ? nowMonth : Integer.parseInt(m.group(2));
+        if (m.group(3) == null) {
+            return String.format(java.util.Locale.US, "%04d-%02d", year, month);
+        }
+        int day = dayTemplate ? nowDay : Integer.parseInt(m.group(3));
+        if ((yearTemplate || monthTemplate) && month >= 1 && month <= 12) {
+            day = Math.min(day, java.time.YearMonth.of(year, month).lengthOfMonth());
+        }
+        return String.format(java.util.Locale.US, "%04d-%02d-%02d", year, month, day);
+    }
+
+    /**
+     * Whether [value] is acceptable as a patch level setting: "no", "prop", a date, or a
+     * template that resolves to a date (see {@link #resolvePatchTemplate}).
+     */
+    public static boolean isValidPatchValue(String value) {
+        if (value == null) return false;
+        String v = value.trim();
+        if (v.equalsIgnoreCase("no") || v.equalsIgnoreCase("prop")) return true;
+        return AttestationUtils.isValidPatchLevel(resolvePatchTemplate(v));
     }
 
     private void flushPatchSection(PatchConfigBuilder next,
@@ -547,13 +649,30 @@ public class TrickyStoreService {
         }
     }
 
+    public void checkRevocationIfDue() {
+        if (!ENABLE_REVOCATION_CHECK || Process.myUid() != Process.SYSTEM_UID) return;
+        FetchResult fetched = fetchFromAms(am -> am.getSpoofTrickyStoreKeyBox());
+        String xml = fetched.success && fetched.value != null ? decodeKeybox(fetched.value) : null;
+        if (xml != null) checkKeyboxRevocation(xml);
+    }
+
     private void checkKeyboxRevocation(String xml) {
-        long now = System.currentTimeMillis();
-        if (now - mLastRevocationCheckMs < REVOCATION_CHECK_COOLDOWN_MS) {
-            Log.d(TAG, "Skipping revocation check — ran within 24h");
+        if (Process.myUid() != Process.SYSTEM_UID) {
+            if (REVOCATION_CACHE_FILE.exists()) checkCachedRevocation(extractCertSerials(xml));
             return;
         }
+        long now = System.currentTimeMillis();
+        synchronized (mRevocationLock) {
+            if (mLastRevocationCheckMs == 0L) mLastRevocationCheckMs = readRevocationCheckedAt();
+            long since = now - mLastRevocationCheckMs;
+            if (since >= 0 && since < REVOCATION_CHECK_COOLDOWN_MS) {
+                Log.d(TAG, "Skipping revocation check — ran within 24h");
+                return;
+            }
+            mLastRevocationCheckMs = now;
+        }
         new Thread(() -> {
+            writeRevocationCheckedAt(now);
             try {
                 List<String> serials = extractCertSerials(xml);
                 if (serials.isEmpty()) return;
@@ -582,7 +701,6 @@ public class TrickyStoreService {
                         writeCachedRevokedSerial(serial);
                     }
                 }
-                mLastRevocationCheckMs = now;
             } catch (Exception e) {
                 Log.w(TAG, "Keybox revocation check failed, trying offline cache", e);
                 try {
@@ -592,6 +710,27 @@ public class TrickyStoreService {
                 }
             }
         }, "TrickyStore-RevocationCheck").start();
+    }
+
+    private static long readRevocationCheckedAt() {
+        try {
+            return Long.parseLong(new String(
+                    java.nio.file.Files.readAllBytes(REVOCATION_CHECKED_FILE.toPath()),
+                    StandardCharsets.UTF_8).trim());
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static void writeRevocationCheckedAt(long time) {
+        try {
+            REVOCATION_CHECKED_FILE.getParentFile().mkdirs();
+            java.nio.file.Files.write(REVOCATION_CHECKED_FILE.toPath(),
+                    Long.toString(time).getBytes(StandardCharsets.UTF_8));
+            android.system.Os.chmod(REVOCATION_CHECKED_FILE.getAbsolutePath(), 0600);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to write revocation check time", e);
+        }
     }
 
     /**
@@ -692,9 +831,9 @@ public class TrickyStoreService {
             Log.i(TAG, "Attested key generation probe successful");
             return false;
         } catch (Exception e) {
-            // A failed probe is not proof of a damaged TEE. Unsupported attestation
-            // or unavailable provisioning may produce the same failure.
-            Log.w(TAG, "Attested key generation probe unavailable", e);
+            Throwable cause = e;
+            while (cause.getCause() != null) cause = cause.getCause();
+            Log.w(TAG, "Hardware attestation unavailable, falling back to keybox: " + cause);
             return true;
         } finally {
             if (ks != null) {
@@ -729,10 +868,19 @@ public class TrickyStoreService {
             if (XPOSED_PACKAGES.contains(pkg)) continue;
             Mode mode = mPackageModes.get(pkg);
             if (mode == Mode.SKIP) continue;
-            // GENERATE needs a real keybox to sign the software certificate; without
-            // one the fallback would emit a key that chains to nothing.
             if (mode == Mode.GENERATE) return hasKeyboxes();
             if (mode == Mode.AUTO && hasKeyboxes() && isTeeBroken()) return true;
+        }
+        return false;
+    }
+
+    public boolean isAttestationTarget(int callingUid, String[] packages) {
+        if (packages == null) return false;
+        maybeRefreshTargets();
+        for (String pkg : packages) {
+            if (XPOSED_PACKAGES.contains(pkg)) continue;
+            Mode mode = mPackageModes.get(pkg);
+            if (mode != null && mode != Mode.SKIP) return true;
         }
         return false;
     }
@@ -831,5 +979,12 @@ public class TrickyStoreService {
     public boolean isTeeBroken() {
         ensureTeeStatus();
         return Boolean.TRUE.equals(mTeeBroken);
+    }
+
+    public void noteAttestationKeysMissing() {
+        mTeeBroken = Boolean.TRUE;
+        mTeeCheckedAtMs = System.currentTimeMillis();
+        AttestationUtils.setTeeBroken(true);
+        Log.w(TAG, "KeyMint cannot attest; using certificate generation");
     }
 }

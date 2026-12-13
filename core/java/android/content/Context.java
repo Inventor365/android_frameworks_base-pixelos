@@ -7019,6 +7019,16 @@ public abstract class Context {
 
     /**
      * Use with {@link #getSystemService(String)} to retrieve a
+     * {@link android.pocket.PocketManager} for accessing and listening to device pocket state.
+     *
+     * @hide
+     * @see #getSystemService(String)
+     * @see android.pocket.PocketManager
+     */
+    public static final String POCKET_SERVICE = "pocket";
+
+    /**
+     * Use with {@link #getSystemService(String)} to retrieve a
      * {@link android.app.LocaleManager}.
      *
      * @see #getSystemService(String)

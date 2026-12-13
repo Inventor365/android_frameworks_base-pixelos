@@ -59,6 +59,7 @@ import android.health.connect.HealthConnectManager;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Process;
+import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.UserHandle;
@@ -80,6 +81,7 @@ import com.android.internal.util.Preconditions;
 import com.android.server.LocalServices;
 import com.android.server.companion.virtual.VirtualDeviceManagerInternal;
 import com.android.server.pm.PackageManagerService;
+import com.android.server.pm.AppsFilterBase;
 import com.android.server.pm.PackageMetrics;
 import com.android.server.pm.UserManagerService;
 import com.android.server.pm.permission.PermissionManagerServiceInternal.CheckPermissionDelegate;
@@ -110,6 +112,21 @@ public class PermissionManagerService extends IPermissionManager.Stub {
     /** Map of IBinder -> Running AttributionSource */
     private static final ConcurrentHashMap<IBinder, RegisteredAttribution>
             sRunningAttributionSources = new ConcurrentHashMap<>();
+
+    private static final ThreadLocal<Boolean> sInRemoteTransact =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    @Override
+    public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+            throws RemoteException {
+        final boolean prevRemote = sInRemoteTransact.get();
+        sInRemoteTransact.set(Boolean.TRUE);
+        try {
+            return super.onTransact(code, data, reply, flags);
+        } finally {
+            sInRemoteTransact.set(prevRemote);
+        }
+    }
 
     /** Lock to protect internal data access */
     private final Object mLock = new Object();
@@ -247,6 +264,11 @@ public class PermissionManagerService extends IPermissionManager.Stub {
     public int checkUidPermission(int uid, String permissionName, int deviceId) {
         // Not using Objects.requireNonNull() here for compatibility reasons.
         if (permissionName == null) {
+            return PackageManager.PERMISSION_DENIED;
+        }
+        if (sInRemoteTransact.get() && mPackageManagerInt != null
+                && AppsFilterBase.shouldHideUidPermissions(
+                        mPackageManagerInt.snapshot(), Binder.getCallingUid(), uid)) {
             return PackageManager.PERMISSION_DENIED;
         }
 

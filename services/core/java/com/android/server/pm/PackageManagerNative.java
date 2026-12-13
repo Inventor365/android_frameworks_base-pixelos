@@ -37,6 +37,9 @@ import android.system.virtualmachine.BuildFlags;
 import android.text.TextUtils;
 import android.util.Slog;
 
+import com.android.server.spoof.apphide.AppHideConstants;
+import com.android.server.spoof.apphide.AppHidePolicyService;
+
 import java.util.Arrays;
 
 final class PackageManagerNative extends IPackageManagerNative.Stub {
@@ -142,6 +145,17 @@ final class PackageManagerNative extends IPackageManagerNative.Stub {
     public String getInstallerForPackage(String packageName) throws RemoteException {
         final Computer snapshot = mPm.snapshotComputer();
         final int callingUser = UserHandle.getUserId(Binder.getCallingUid());
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null) {
+            final int spoof = appHide.shouldHideInstallationSource(
+                    snapshot, Binder.getCallingUid(), packageName, callingUser);
+            if (spoof == AppHideConstants.FAKE_INSTALL_SOURCE_USER) {
+                return AppHideConstants.VENDING_PACKAGE_NAME;
+            }
+            if (spoof == AppHideConstants.FAKE_INSTALL_SOURCE_SYSTEM) {
+                return "preload";
+            }
+        }
         final String installerName = snapshot.getInstallerPackageName(packageName, callingUser);
         if (!TextUtils.isEmpty(installerName)) {
             return installerName;

@@ -23,6 +23,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.Binder;
@@ -37,6 +38,7 @@ import android.security.trickystore.TrickyStoreService;
 import android.util.Log;
 
 import com.android.internal.util.custom.PixelDeviceRepository;
+import com.android.server.security.rkp.DuckRkpManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -44,7 +46,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 import org.json.JSONObject;
 
@@ -53,25 +62,39 @@ public class SpoofManager {
 
     private static final String[] WATCHED_KEYS = {
             Settings.Secure.SPOOF_PIF_CONFIG,
+            Settings.Secure.PI_PHOTOS_SPOOF,
+            Settings.Secure.SPOOF_GAMEPROPS_CONFIG,
             Settings.Secure.SPOOF_TRICKYSTORE_TARGET,
             Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX,
             Settings.Secure.SPOOF_TRICKYSTORE_PATCH,
+            Settings.Secure.SPOOF_DUCK_RKP_ENABLED,
     };
 
-    // Spoofing stays off until the user opens Settings for the first time after
-    // setup. The flag is persisted, so later boots start spoofing straight away;
-    // a clean flash wipes /data and the flag with it.
+    private static final long REFRESH_INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
+    private static final long BOOTSTRAP_INITIAL_DELAY_MS = TimeUnit.MINUTES.toMillis(2);
+    private static final long BOOTSTRAP_RETRY_MS = TimeUnit.MINUTES.toMillis(10);
+    private static final int BOOTSTRAP_MAX_RETRIES = 6;
+    private static final long REFRESH_STEP_DEADLINE_MS = TimeUnit.SECONDS.toMillis(20);
+    private static final long REFRESH_AFTER_CLEAR_DELAY_MS = TimeUnit.SECONDS.toMillis(5);
+    private static final long AUTO_FETCH_COOLDOWN_MS = TimeUnit.DAYS.toMillis(1);
+    private static final long REFETCH_WINDOW_DAYS = 15L;
+    private static final Pattern PLAIN_DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+
+    // Spoofing stays off until Setup Wizard completes (auto-activated via
+    // mProvisioningObserver, or on boot when already provisioned, with Settings
+    // launch as fallback). The flag is persisted, so later boots start spoofing
+    // straight away; a clean flash wipes /data and the flag with it.
     private static final String ACTIVATED_KEY = "spoof_activated";
     private static final String SETTINGS_PACKAGE = "com.android.settings";
 
     private static final String GMS_PACKAGE = "com.google.android.gms";
     private static final String VENDING_PACKAGE = "com.android.vending";
+    private static final String PHOTOS_PACKAGE = "com.google.android.apps.photos";
+    private static final String RKPD_PACKAGE = "com.google.android.rkpdapp";
     private static final String[] GMS_FAMILY = {
             VENDING_PACKAGE,
-            "com.google.android.gms.unstable",
-            "com.google.android.gms",
-            "com.google.android.gms.persistent",
-            "com.google.android.rkpdapp",
+            GMS_PACKAGE,
+            RKPD_PACKAGE,
             "com.google.android.gsf",
             "com.google.android.contactkeys",
             "com.google.android.safetycore",
@@ -79,17 +102,20 @@ public class SpoofManager {
     };
 
     // Staging props for the values DroidGuard gets in place of the matching
-    // read-only props (ro.product.*, the *.build.id, *.security_patch and
-    // *api_level keys). publishAppcompatOverrides() mirrors them onto
-    // ro.appcompat_override.<name>, which bionic serves in place of <name> only in
-    // processes zygote turned the appcompat sysprop overrides on for. ProcessList
-    // does that for com.google.android.gms.unstable alone, so every other process
-    // keeps seeing the real values.
+    // read-only props (ro.product.*, the *.build.id, *.build.fingerprint,
+    // *.build.version.incremental, *.security_patch and *api_level keys).
+    // publishAppcompatOverrides() mirrors them onto ro.appcompat_override.<name>,
+    // which bionic serves in place of <name> only in processes zygote turned the
+    // appcompat sysprop overrides on for. ProcessList does that for
+    // com.google.android.gms.unstable alone, so every other process keeps seeing
+    // the real values.
     private static final String PIF_PRODUCT_PROP_PREFIX = "persist.sys.pif.product.";
     private static final String[] PIF_PRODUCT_PROP_NAMES = {
             "manufacturer", "brand", "model", "device", "name",
     };
     private static final String PIF_BUILD_ID_PROP = "persist.sys.pif.build.id";
+    private static final String PIF_BUILD_FINGERPRINT_PROP = "persist.sys.pif.build.fingerprint";
+    private static final String PIF_BUILD_INCREMENTAL_PROP = "persist.sys.pif.build.incremental";
     private static final String PIF_SECURITY_PATCH_PROP = "persist.sys.pif.security_patch";
     private static final String PIF_API_LEVEL_PROP = "persist.sys.pif.api_level";
     private static final String PIF_BUILD_TYPE_PROP = "persist.sys.pif.build.type";
@@ -113,12 +139,14 @@ public class SpoofManager {
             "system_ext", "vendor", "vendor_dlkm",
     };
 
+    private final ExecutorService mFingerprintExecutor = Executors.newSingleThreadExecutor();
+    private final Runnable mRefreshAfterClear = this::refreshNow;
     private BroadcastReceiver mPackageAddedReceiver;
-    // Nothing spoof-related runs until the user first opens Settings (after setup):
-    // the config getters below return null and GMS is left alone. Set once by
-    // enableSpoofing() and persisted in ACTIVATED_KEY.
+    private int mBootstrapRetries;
     private volatile boolean mActivated;
     private TaskStackListener mTaskListener;
+    private ContentObserver mProvisioningObserver;
+    private volatile DuckRkpManager mDuckRkp;
 
     private final Map<String, String> mCache = new ConcurrentHashMap<>();
     private volatile Map<String, TrickyStoreService.Mode> mTargets = Collections.emptyMap();
@@ -140,6 +168,16 @@ public class SpoofManager {
     public void systemReady() {
         mResolver = mContext.getContentResolver();
 
+        mDuckRkp = new DuckRkpManager(mContext, mHandler, () -> mHandler.post(() -> {
+            for (String key : WATCHED_KEYS) {
+                refreshKey(key);
+            }
+            TrickyStoreService.getInstance().initialize();
+            if (!mActivated) return;
+            seedDefaultTargetsIfUnset();
+            killGmsFamily(false);
+        }));
+
         for (String key : WATCHED_KEYS) {
             refreshKey(key);
         }
@@ -150,25 +188,73 @@ public class SpoofManager {
                 if (uri == null) return;
                 final String last = uri.getLastPathSegment();
                 if (last == null) return;
+
+                if (Settings.System.SPOOF_PIF_ENABLED.equals(last)) {
+                    syncPifStaging();
+                    PlayIntegritySpoofService.getInstance().loadConfig();
+                    killGmsFamily(false);
+                    Log.i(TAG, "PIF master toggle changed");
+                    return;
+                }
+                if (Settings.System.SPOOF_TRICKYSTORE_ENABLED.equals(last)) {
+                    if (mDuckRkp != null) mDuckRkp.onSettingsChanged(true);
+                    TrickyStoreService.getInstance().initialize();
+                    killGmsFamily(false);
+                    Log.i(TAG, "TrickyStore master toggle changed");
+                    return;
+                }
+
                 refreshKey(last);
+                Log.i(TAG, "Spoof config refreshed: " + last);
+
                 if (Settings.Secure.SPOOF_PIF_CONFIG.equals(last)) {
                     onPifConfigChanged();
+                } else if (Settings.Secure.PI_PHOTOS_SPOOF.equals(last)) {
+                    restartPhotos();
+                } else if (Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(last)) {
+                    if (mDuckRkp != null) mDuckRkp.onSettingsChanged(false);
+                    TrickyStoreService.getInstance().initialize();
+                    if (mActivated) {
+                        seedDefaultTargetsIfUnset();
+                        killGmsFamily(false);
+                    }
+                } else if (Settings.Secure.SPOOF_TRICKYSTORE_PATCH.equals(last)) {
+                    TrickyStoreService.getInstance().initialize();
+                    if (mActivated) {
+                        killGmsFamily(false);
+                    }
+                } else if (Settings.Secure.SPOOF_DUCK_RKP_ENABLED.equals(last)) {
+                    if (mDuckRkp != null) mDuckRkp.onSettingsChanged(false);
                 }
-                Log.i(TAG, "Spoof config refreshed: " + last);
             }
         };
         for (String key : WATCHED_KEYS) {
             mResolver.registerContentObserver(
                     Settings.Secure.getUriFor(key), false, mObserver, UserHandle.USER_ALL);
         }
+        mResolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.SPOOF_PIF_ENABLED),
+                false, mObserver, UserHandle.USER_SYSTEM);
+        mResolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.SPOOF_TRICKYSTORE_ENABLED),
+                false, mObserver, UserHandle.USER_SYSTEM);
 
-        mActivated = Settings.Secure.getIntForUser(
+        boolean activated = Settings.Secure.getIntForUser(
                 mResolver, ACTIVATED_KEY, 0, UserHandle.USER_SYSTEM) != 0;
+        if (!activated && isDeviceProvisioned()) {
+            activated = true;
+            Settings.Secure.putIntForUser(mResolver, ACTIVATED_KEY, 1, UserHandle.USER_SYSTEM);
+            Log.i(TAG, "Device already provisioned, activating spoofing on boot");
+        }
+        mActivated = activated;
         if (mActivated) {
+            maybeSeedDefaultPif();
             seedDefaultTargetsIfUnset();
-            stagePifPropOverrides(getCached(Settings.Secure.SPOOF_PIF_CONFIG));
+            syncPifStaging();
+            scheduleFirstRefresh();
         } else {
-            Log.i(TAG, "Spoofing off until Settings is opened for the first time");
+            Log.i(TAG, "Spoofing deferred until Setup Wizard completes");
+            registerProvisioningWatcher();
             registerSettingsWatcher();
         }
 
@@ -193,10 +279,36 @@ public class SpoofManager {
         Log.i(TAG, "SpoofManager ready");
     }
 
+    private void registerProvisioningWatcher() {
+        mProvisioningObserver = new ContentObserver(mHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                if (!mActivated && isDeviceProvisioned()) {
+                    enableSpoofing();
+                }
+            }
+        };
+        mResolver.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.DEVICE_PROVISIONED),
+                false, mProvisioningObserver, UserHandle.USER_ALL);
+        mResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.USER_SETUP_COMPLETE),
+                false, mProvisioningObserver, UserHandle.USER_SYSTEM);
+    }
+
+    private void unregisterProvisioningWatcher() {
+        if (mProvisioningObserver == null) return;
+        try {
+            mResolver.unregisterContentObserver(mProvisioningObserver);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to unregister provisioning watcher", e);
+        }
+        mProvisioningObserver = null;
+    }
+
     /**
-     * Watches for the first time the user brings Settings to the front. Only
-     * counts once setup is finished: Setup Wizard opens Settings screens (lock
-     * screen, fingerprint) and must not trigger the GMS restart.
+     * Fallback watcher for the first time the user brings Settings to the front
+     * once setup is finished.
      */
     private void registerSettingsWatcher() {
         mTaskListener = new TaskStackListener() {
@@ -233,20 +345,41 @@ public class SpoofManager {
 
     /**
      * Flips spoofing on, reloads the configs system_server's own PIF and TrickyStore
-     * instances cached empty while off, and restarts the GMS family, whose
-     * processes were started without a config.
+     * instances cached empty while off, starts the refresh schedule, and restarts
+     * the GMS family whose processes were started without a config.
      */
     private void enableSpoofing() {
         if (mActivated) return;
         mActivated = true;
         Settings.Secure.putIntForUser(mResolver, ACTIVATED_KEY, 1, UserHandle.USER_SYSTEM);
+        unregisterProvisioningWatcher();
         unregisterSettingsWatcher();
-        Log.i(TAG, "Settings opened, enabling spoofing");
+        Log.i(TAG, "Setup complete, enabling spoofing");
+        maybeSeedDefaultPif();
+        seedDefaultTargetsIfUnset();
         PlayIntegritySpoofService.getInstance().loadConfig();
         TrickyStoreService.getInstance().initialize();
-        seedDefaultTargetsIfUnset();
+        syncPifStaging();
+        scheduleFirstRefresh();
+        killGmsFamily(true);
+    }
+
+    private boolean isPifMasterEnabled() {
+        return mResolver == null || Settings.System.getIntForUser(
+                mResolver, Settings.System.SPOOF_PIF_ENABLED, 1, UserHandle.USER_SYSTEM) != 0;
+    }
+
+    private boolean isTrickyStoreMasterEnabled() {
+        return mResolver == null || Settings.System.getIntForUser(
+                mResolver, Settings.System.SPOOF_TRICKYSTORE_ENABLED, 1, UserHandle.USER_SYSTEM) != 0;
+    }
+
+    private void syncPifStaging() {
+        if (!mActivated || !isPifMasterEnabled()) {
+            clearPifPropOverrides();
+            return;
+        }
         stagePifPropOverrides(getCached(Settings.Secure.SPOOF_PIF_CONFIG));
-        killGmsFamily();
     }
 
     private void refreshKey(String key) {
@@ -286,13 +419,171 @@ public class SpoofManager {
     private void onPifConfigChanged() {
         final String config = getCached(Settings.Secure.SPOOF_PIF_CONFIG);
         if (config != null && !config.trim().isEmpty()) {
-            if (mActivated) stagePifPropOverrides(config);
+            if (mActivated) {
+                if (isPifMasterEnabled()) {
+                    stagePifPropOverrides(config);
+                } else {
+                    clearPifPropOverrides();
+                }
+                killGmsFamily(false);
+            }
             return;
         }
 
         clearPifPropOverrides();
-        killGmsFamily();
+        killGmsFamily(true);
         Log.i(TAG, "PIF config cleared, dropped staged PIF props");
+
+        mHandler.removeCallbacks(mRefreshAfterClear);
+        mHandler.postDelayed(mRefreshAfterClear, REFRESH_AFTER_CLEAR_DELAY_MS);
+    }
+
+    private void maybeSeedDefaultPif() {
+        // Leave unset so scheduleFirstRefresh() / refreshPixelFingerprintIfStale()
+        // fetches the latest recommended Pixel 6a (bluejay) canary fingerprint cleanly.
+    }
+
+    private void scheduleFirstRefresh() {
+        mHandler.postDelayed(this::performScheduledRefresh,
+                isBootstrapPending() ? BOOTSTRAP_INITIAL_DELAY_MS : REFRESH_INTERVAL_MS);
+    }
+
+    private void performScheduledRefresh() {
+        if (!mActivated) return;
+        refreshNow();
+        long delay = REFRESH_INTERVAL_MS;
+        if (isBootstrapPending() && mBootstrapRetries < BOOTSTRAP_MAX_RETRIES) {
+            mBootstrapRetries++;
+            delay = BOOTSTRAP_RETRY_MS;
+        }
+        mHandler.postDelayed(this::performScheduledRefresh, delay);
+    }
+
+    private boolean isBootstrapPending() {
+        if (mResolver == null) return false;
+        String current = Settings.Secure.getStringForUser(
+                mResolver, Settings.Secure.SPOOF_PIF_CONFIG, UserHandle.USER_SYSTEM);
+        return (current == null || current.trim().isEmpty()) && isPifMasterEnabled();
+    }
+
+    private void refreshNow() {
+        if (!mActivated) return;
+        if (isTrickyStoreMasterEnabled()) {
+            TrickyStoreService.getInstance().checkRevocationIfDue();
+        }
+        try {
+            refreshPixelFingerprintIfStale();
+        } catch (Exception e) {
+            Log.e(TAG, "Fingerprint refresh failed", e);
+        }
+    }
+
+    private <T> T runBounded(ExecutorService pool, Callable<T> task) throws Exception {
+        Future<T> future = pool.submit(task);
+        try {
+            return future.get(REFRESH_STEP_DEADLINE_MS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw e;
+        }
+    }
+
+    private void refreshPixelFingerprintIfStale() throws Exception {
+        if (mResolver == null || !isPifMasterEnabled()) return;
+
+        long lastFetch = Settings.Secure.getLongForUser(
+                mResolver, Settings.Secure.SPOOF_PIF_LAST_AUTO_FETCH, 0L, UserHandle.USER_SYSTEM);
+        if (lastFetch > 0L
+                && System.currentTimeMillis() - lastFetch < AUTO_FETCH_COOLDOWN_MS) {
+            return;
+        }
+
+        String content = getCached(Settings.Secure.SPOOF_PIF_CONFIG);
+        JSONObject existing = (content != null && !content.trim().isEmpty())
+                ? new JSONObject(content) : new JSONObject();
+        if (existing.optBoolean("manually_imported", false)) return;
+
+        String canaryMonth = existing.optString("_canary_month", "");
+        String releaseDate = existing.has("_canary_release_date")
+                ? existing.optString("_canary_release_date") : null;
+        Long daysLeft = canaryMonth.isEmpty() ? null
+                : PixelDeviceRepository.getDaysUntilExpiry(canaryMonth, releaseDate);
+        if (daysLeft != null && daysLeft > REFETCH_WINDOW_DAYS) return;
+
+        PixelDeviceRepository.PixelProfile matched = runBounded(mFingerprintExecutor, () -> {
+            PixelDeviceRepository.PixelProfile direct =
+                    PixelDeviceRepository.fetchProfileForDevice(
+                            mContext, PixelDeviceRepository.PIF_DEFAULT_CODENAME, null);
+            if (direct != null) return direct;
+            List<PixelDeviceRepository.PixelProfile> profiles =
+                    PixelDeviceRepository.getProfiles(mContext, true);
+            String defaultCodename = PixelDeviceRepository.getDefaultPifCodename(profiles);
+            return PixelDeviceRepository.getProfileByCodename(
+                    mContext, defaultCodename, false);
+        });
+        if (matched == null || !PixelDeviceRepository.isValidFingerprint(matched.fingerprint)) {
+            return;
+        }
+        if (matched.fingerprint.equals(existing.optString("FINGERPRINT", ""))) {
+            Settings.Secure.putLongForUser(
+                    mResolver, Settings.Secure.SPOOF_PIF_LAST_AUTO_FETCH,
+                    System.currentTimeMillis(), UserHandle.USER_SYSTEM);
+            return;
+        }
+
+        JSONObject toSave = new JSONObject(existing.toString());
+        for (String stale : new String[] {"ID", "INCREMENTAL", "TYPE", "TAGS", "RELEASE",
+                "_canary_month", "_canary_release_date"}) {
+            toSave.remove(stale);
+        }
+        toSave.put("MANUFACTURER", capitalize(matched.brand));
+        toSave.put("BRAND", matched.brand);
+        toSave.put("MODEL", matched.model);
+        toSave.put("PRODUCT", matched.product);
+        toSave.put("DEVICE", matched.device);
+        toSave.put("FINGERPRINT", matched.fingerprint);
+        toSave.put("SECURITY_PATCH", matched.securityPatch);
+        toSave.put("DEVICE_INITIAL_SDK_INT",
+                PixelDeviceRepository.getInitialSdkInt(matched.device));
+        toSave.put("manually_imported", false);
+        if (matched.isCanary) {
+            String newCanaryMonth = matched.securityPatch != null
+                    && matched.securityPatch.length() >= 7
+                    ? matched.securityPatch.substring(0, 7) : null;
+            if (newCanaryMonth != null) toSave.put("_canary_month", newCanaryMonth);
+            if (matched.releaseDate != null) {
+                toSave.put("_canary_release_date", matched.releaseDate);
+            }
+        }
+
+        final String serialized = toSave.toString(2);
+        Settings.Secure.putStringForUser(
+                mResolver, Settings.Secure.SPOOF_PIF_CONFIG, serialized,
+                UserHandle.USER_SYSTEM);
+        Settings.Secure.putLongForUser(
+                mResolver, Settings.Secure.SPOOF_PIF_LAST_AUTO_FETCH,
+                System.currentTimeMillis(), UserHandle.USER_SYSTEM);
+        updatePatchIfSimple(matched.securityPatch);
+
+        stagePifPropOverrides(serialized);
+        killGmsFamily(true);
+        Log.i(TAG, "Auto-refreshed Pixel fingerprint: " + matched.model);
+    }
+
+    private void updatePatchIfSimple(String patch) {
+        if (patch == null || !PLAIN_DATE.matcher(patch).matches()) return;
+        String existing = Settings.Secure.getStringForUser(
+                mResolver, Settings.Secure.SPOOF_TRICKYSTORE_PATCH, UserHandle.USER_SYSTEM);
+        String trimmed = existing != null ? existing.trim() : "";
+        if (!trimmed.isEmpty() && !PLAIN_DATE.matcher(trimmed).matches()) return;
+        if (patch.equals(trimmed)) return;
+        Settings.Secure.putStringForUser(
+                mResolver, Settings.Secure.SPOOF_TRICKYSTORE_PATCH, patch, UserHandle.USER_SYSTEM);
+    }
+
+    private static String capitalize(String s) {
+        return (s == null || s.isEmpty()) ? s
+                : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
     /**
@@ -306,6 +597,8 @@ public class SpoofManager {
             setStagedProp(PIF_PRODUCT_PROP_PREFIX + name, null);
         }
         setStagedProp(PIF_BUILD_ID_PROP, null);
+        setStagedProp(PIF_BUILD_FINGERPRINT_PROP, null);
+        setStagedProp(PIF_BUILD_INCREMENTAL_PROP, null);
         setStagedProp(PIF_SECURITY_PATCH_PROP, null);
         setStagedProp(PIF_API_LEVEL_PROP, null);
         setStagedProp(PIF_BUILD_TYPE_PROP, null);
@@ -347,8 +640,11 @@ public class SpoofManager {
      * to as text either.
      */
     private void onPackageAdded(String pkg) {
-        if (!mActivated) return;
-        if (mResolver == null || TrickyStoreService.XPOSED_PACKAGES.contains(pkg)) return;
+        if (!mActivated || !isTrickyStoreMasterEnabled()) return;
+        if (mResolver == null || TrickyStoreService.XPOSED_PACKAGES.contains(pkg)
+                || TrickyStoreService.UNNECESSARY_PACKAGES.contains(pkg)) {
+            return;
+        }
 
         String current = Settings.Secure.getStringForUser(
                 mResolver, Settings.Secure.SPOOF_TRICKYSTORE_TARGET, UserHandle.USER_SYSTEM);
@@ -370,7 +666,11 @@ public class SpoofManager {
     }
 
     private void killGmsFamily() {
-        // Never touch GMS/GSF before spoofing is activated (first Settings launch),
+        killGmsFamily(true);
+    }
+
+    private void killGmsFamily(boolean includeRkpd) {
+        // Never touch GMS/GSF before spoofing is activated,
         // so Setup Wizard is never disturbed.
         if (!mActivated) {
             Log.i(TAG, "Spoofing not activated, skipping GMS restart");
@@ -378,11 +678,38 @@ public class SpoofManager {
         }
         try {
             ActivityManager am = mContext.getSystemService(ActivityManager.class);
-            for (String pkg : GMS_FAMILY) {
-                am.forceStopPackage(pkg);
+            if (am != null) {
+                for (String pkg : GMS_FAMILY) {
+                    if (!includeRkpd && RKPD_PACKAGE.equals(pkg)) continue;
+                    am.forceStopPackage(pkg);
+                }
             }
+            clearVendingCache();
         } catch (Exception e) {
             Log.w(TAG, "Failed to restart GMS family after refresh", e);
+        }
+    }
+
+    private void clearVendingCache() {
+        try {
+            PackageManager pm = mContext.getPackageManager();
+            if (pm != null) {
+                pm.deleteApplicationCacheFilesAsUser(
+                        VENDING_PACKAGE, UserHandle.USER_SYSTEM, null);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to clear Play Store cache", e);
+        }
+    }
+
+    private void restartPhotos() {
+        try {
+            ActivityManager am = mContext.getSystemService(ActivityManager.class);
+            if (am != null) {
+                am.forceStopPackageAsUser(PHOTOS_PACKAGE, UserHandle.USER_SYSTEM);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to restart Photos", e);
         }
     }
 
@@ -411,7 +738,7 @@ public class SpoofManager {
      */
     private void stagePifPropOverrides(String config) {
         final Map<String, String> fields = parsePifConfig(config);
-        if (!isSpoofPropsEnabled(fields)) {
+        if (fields.isEmpty() || !isSpoofPropsEnabled(fields)) {
             clearPifPropOverrides();
             return;
         }
@@ -432,6 +759,11 @@ public class SpoofManager {
                 fields.get("*.build.id"), fields.get("ID"),
                 buildIdFromFingerprint(fields.get("FINGERPRINT")));
         setStagedProp(PIF_BUILD_ID_PROP, buildId);
+        final String buildFingerprint = firstNonEmpty(
+                fields.get("*.build.fingerprint"), fields.get("FINGERPRINT"));
+        setStagedProp(PIF_BUILD_FINGERPRINT_PROP,
+                buildFingerprint != null && buildFingerprint.length() <= PROP_VALUE_MAX_CHARS
+                        ? buildFingerprint : null);
         // ro.*.build.type/tags for every partition and ro.build.description/flavor, so they
         // agree with the spoofed fingerprint. An unofficial ROM reports test-keys on the
         // partitions init doesn't pin, and its own description everywhere.
@@ -443,14 +775,13 @@ public class SpoofManager {
         setStagedProp(PIF_BUILD_TAGS_PROP, tags);
         final String product = firstNonEmpty(
                 fields.get("PRODUCT"), head != null ? head[1] : null);
-        String release = firstNonEmpty(
-                fields.get("RELEASE"), tail != null ? tail[0] : null);
-        if (release != null && "CANARY".equalsIgnoreCase(release)) {
-            final String own = Build.VERSION.RELEASE;
-            release = (own == null || own.isEmpty()) ? null : own;
-        }
+        final String release = firstNonEmpty(
+                fields.get("RELEASE"),
+                PixelDeviceRepository.releaseFromFingerprint(fields.get("FINGERPRINT")));
         final String incremental = firstNonEmpty(
+                fields.get("*.build.version.incremental"),
                 fields.get("INCREMENTAL"), tail != null ? tail[2] : null);
+        setStagedProp(PIF_BUILD_INCREMENTAL_PROP, incremental);
         final boolean haveDescription = product != null && type != null && release != null
                 && buildId != null && incremental != null && tags != null;
         // Same layout as a stock build: product-type release id incremental tags
@@ -487,9 +818,10 @@ public class SpoofManager {
                 final String value = e.getValue();
                 if (key.indexOf('.') < 0 && key.indexOf('*') < 0) continue;
                 if (key.equals("*") || key.startsWith("persist.sys.pif.")) continue;
-                if (key.equals("*.build.id") || key.equals("*.security_patch")
-                        || key.equals("*api_level") || key.equals("*.build.type")
-                        || key.equals("*.build.tags")) continue;
+                if (key.equals("*.build.id") || key.equals("*.build.fingerprint")
+                        || key.equals("*.build.version.incremental")
+                        || key.equals("*.security_patch") || key.equals("*api_level")
+                        || key.equals("*.build.type") || key.equals("*.build.tags")) continue;
                 if (value == null || value.isEmpty()) continue;
                 final String entry = key + "=" + value;
                 if (entry.length() > PROP_VALUE_MAX_CHARS) {
@@ -660,6 +992,12 @@ public class SpoofManager {
         if (name.endsWith(".build.id")) {
             return PIF_BUILD_ID_PROP;
         }
+        if (name.endsWith(".build.fingerprint")) {
+            return PIF_BUILD_FINGERPRINT_PROP;
+        }
+        if (name.endsWith(".build.version.incremental")) {
+            return PIF_BUILD_INCREMENTAL_PROP;
+        }
         if (name.endsWith(".security_patch") || name.endsWith(".real_security_patch")) {
             return PIF_SECURITY_PATCH_PROP;
         }
@@ -689,11 +1027,13 @@ public class SpoofManager {
             }
         }
         names.add("ro.build.id");
+        names.add("ro.build.fingerprint");
         names.add("ro.build.type");
         names.add("ro.build.tags");
         names.add("ro.build.product");
         names.add("ro.build.description");
         names.add("ro.build.flavor");
+        names.add("ro.build.version.incremental");
         names.add("ro.build.version.security_patch");
         names.add("ro.build.version.real_security_patch");
         names.add("ro.product.first_api_level");
@@ -703,8 +1043,10 @@ public class SpoofManager {
         for (String part : PIF_PARTITIONS) {
             final String prefix = "ro." + part + ".build.";
             names.add(prefix + "id");
+            names.add(prefix + "fingerprint");
             names.add(prefix + "type");
             names.add(prefix + "tags");
+            names.add(prefix + "version.incremental");
             names.add(prefix + "security_patch");
             names.add(prefix + "version.security_patch");
             names.add(prefix + "version.real_security_patch");
@@ -839,28 +1181,52 @@ public class SpoofManager {
     }
 
     public String getPifConfig(int callingUid) {
-        if (!mActivated || !isPifCaller(callingUid)) {
+        if (!mActivated || !isPifMasterEnabled() || !isPifCaller(callingUid)) {
             return null;
         }
         return getCached(Settings.Secure.SPOOF_PIF_CONFIG);
     }
 
+    public String getGamePropsConfig(int callingUid) {
+        if (!mActivated) {
+            return null;
+        }
+        return getCached(Settings.Secure.SPOOF_GAMEPROPS_CONFIG);
+    }
+
     public String getTrickyStoreTarget(int callingUid) {
-        if (!mActivated || !isTrickyStoreCaller(callingUid)) {
+        if (!mActivated || !isTrickyStoreMasterEnabled() || !isTrickyStoreCaller(callingUid)) {
             return null;
         }
         return getCached(Settings.Secure.SPOOF_TRICKYSTORE_TARGET);
     }
 
     public String getTrickyStoreKeyBox(int callingUid) {
-        if (!mActivated || !isTrickyStoreCaller(callingUid)) {
+        if (!mActivated || !isTrickyStoreMasterEnabled() || !isTrickyStoreCaller(callingUid)) {
             return null;
+        }
+        final DuckRkpManager duckRkp = mDuckRkp;
+        if (duckRkp != null) {
+            final long token = Binder.clearCallingIdentity();
+            try {
+                return duckRkp.getKeybox();
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
         }
         return getCached(Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX);
     }
 
+    public DuckRkpManager getDuckRkpManager() {
+        final DuckRkpManager duckRkp = mDuckRkp;
+        if (duckRkp == null) {
+            throw new IllegalStateException("RKP service is starting");
+        }
+        return duckRkp;
+    }
+
     public String getTrickyStorePatch(int callingUid) {
-        if (!mActivated || !isTrickyStoreCaller(callingUid)) {
+        if (!mActivated || !isTrickyStoreMasterEnabled() || !isTrickyStoreCaller(callingUid)) {
             return null;
         }
         return getCached(Settings.Secure.SPOOF_TRICKYSTORE_PATCH);

@@ -1084,9 +1084,24 @@ interface IActivityManager {
 
     String getSpoofPifConfig();
 
+    String getSpoofGamePropsConfig();
+
     String getSpoofTrickyStoreTarget();
 
     String getSpoofTrickyStoreKeyBox();
 
     String getSpoofTrickyStorePatch();
+
+    Bundle getDuckRkpState();
+    void setDuckRkpEnabled(boolean enabled);
+    void provisionDuckRkp();
+    void setSpoofTrickyStoreKeyBox(String keybox);
+
+    ParcelFileDescriptor readAppHideConfigFd();
+    boolean writeAppHideConfigFd(in ParcelFileDescriptor fd);
+    String getAppHideFilterStats();
+    void clearAppHideFilterStats();
+    List<String> getAppHidePresetPackages(String presetName);
+    void reloadAppHidePresets();
+    Bundle getAppHideStatus();
 }

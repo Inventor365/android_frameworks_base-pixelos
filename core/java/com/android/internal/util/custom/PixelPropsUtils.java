@@ -60,6 +60,7 @@ public final class PixelPropsUtils {
     private static final String PACKAGE_GMS = "com.google.android.gms";
     private static final String PACKAGE_PHOTOS = "com.google.android.apps.photos";
     private static final String PACKAGE_SI = "com.google.android.settings.intelligence";
+    private static final String PACKAGE_SNAPCHAT = "com.snapchat.android";
 
     private static final String PI_PP_TARGETS_KEY = "pi_pp_targets";
     private static final String PI_PP_MODEL_KEY   = "pi_pp_model";
@@ -91,9 +92,17 @@ public final class PixelPropsUtils {
     private static volatile Set<String> mLauncherPkgs;
     private static volatile Set<String> mExemptedUidPkgs;
 
+    // Tensor devices: Pixel 6 and above
+    private static final Pattern TENSOR_PIXEL_PATTERN =
+            Pattern.compile("^Pixel (([6-9]|[1-9][0-9])[a-zA-Z ]*)$");
+
     // Mainline (first-party SoC) devices: Pixel 8 and above
     private static final Pattern MAINLINE_PIXEL_PATTERN =
-            Pattern.compile("^Pixel (([89]|[1-9][0-9])([a-zA-Z].*)?)$");
+            Pattern.compile("^Pixel (([89]|[1-9][0-9])([a-zA-Z ].*)?)$");
+
+    // Any supported Pixel: Pixel 3 and above
+    private static final Pattern SUPPORTED_PIXEL_PATTERN =
+            Pattern.compile("^Pixel ([3-9]|[1-9][0-9])([a-zA-Z ].*)?$");
 
     // DEFAULT_PP_TARGETS moved to PixelDeviceRepository.DEFAULT_PP_TARGETS — single
     // source of truth shared with PixelPropsSettings.
@@ -110,6 +119,7 @@ public final class PixelPropsUtils {
     private static final boolean sIsMainlineDevice = detectMainlinePixelDevice();
 
     private static volatile boolean sPhotosSpoofEnabled = true;
+    private static volatile boolean sSnapchatSpoofEnabled = false;
     private static volatile boolean sPixelPropsSpoofEnabled = true;
     private static volatile boolean sInitialized = false;
     private static volatile Set<String> sPpTargets = null;
@@ -142,24 +152,28 @@ public final class PixelPropsUtils {
         OFFSET_FIELD = offsetField;
     }
 
-    public static void init(Context context) {
+    public static synchronized void init(Context context) {
         if (sInitialized || Process.isIsolated() || context == null) return;
         sInitialized = true;
         registerSpoofSettingsObserver(context);
     }
 
     private static void registerSpoofSettingsObserver(Context context) {
-        final ContentResolver cr = context.getContentResolver();
+        final Context appContext = context.getApplicationContext();
+        final ContentResolver cr = (appContext != null ? appContext : context).getContentResolver();
         final Runnable refresh = () -> {
             try {
                 sPhotosSpoofEnabled = Settings.Secure.getInt(
                         cr, Settings.Secure.PI_PHOTOS_SPOOF, 1) == 1;
+                sSnapchatSpoofEnabled = Settings.Secure.getInt(
+                        cr, Settings.Secure.PI_SNAPCHAT_SPOOF, 0) == 1;
                 sPixelPropsSpoofEnabled = Settings.Secure.getInt(
                         cr, Settings.Secure.PI_PP_SPOOF, 1) == 1;
                 final String rawTargets = Settings.Secure.getString(cr, PI_PP_TARGETS_KEY);
-                sPpTargets = (rawTargets == null || rawTargets.isEmpty())
+                sPpTargets = (rawTargets == null)
                         ? new ArraySet<>(PixelDeviceRepository.DEFAULT_PP_TARGETS)
-                        : new ArraySet<>(Arrays.asList(rawTargets.split(",")));
+                        : rawTargets.isEmpty() ? new ArraySet<>()
+                                : new ArraySet<>(Arrays.asList(rawTargets.split(",")));
                 sPpModel = Settings.Secure.getString(cr, PI_PP_MODEL_KEY);
             } catch (Throwable t) {
                 // Settings provider not ready yet; cache stays at safe defaults
@@ -173,6 +187,8 @@ public final class PixelPropsUtils {
             };
             cr.registerContentObserver(
                     Settings.Secure.getUriFor(Settings.Secure.PI_PHOTOS_SPOOF), false, observer);
+            cr.registerContentObserver(
+                    Settings.Secure.getUriFor(Settings.Secure.PI_SNAPCHAT_SPOOF), false, observer);
             cr.registerContentObserver(
                     Settings.Secure.getUriFor(Settings.Secure.PI_PP_SPOOF), false, observer);
             cr.registerContentObserver(
@@ -196,6 +212,11 @@ public final class PixelPropsUtils {
                 sPixelXLProps.forEach(PixelPropsUtils::setPropValue);
             }
             return;
+        }
+        if (packageName.equals(PACKAGE_SNAPCHAT)) {
+            if (sSnapchatSpoofEnabled) {
+                sPixelXLProps.forEach(PixelPropsUtils::setPropValue);
+            }
         }
     }
 
@@ -428,6 +449,18 @@ public final class PixelPropsUtils {
 
     public static boolean isMainlinePixelDevice() {
         return sIsMainlineDevice;
+    }
+
+    public static boolean isTensorPixelDevice() {
+        String model = SystemProperties.get("ro.product.model", "").trim();
+        boolean isPixelSoC = "Google".equalsIgnoreCase(
+                SystemProperties.get("ro.soc.manufacturer"));
+        return isPixelSoC && TENSOR_PIXEL_PATTERN.matcher(model).matches();
+    }
+
+    public static boolean isSupportedPixelDevice() {
+        String model = SystemProperties.get("ro.product.model", "").trim();
+        return SUPPORTED_PIXEL_PATTERN.matcher(model).matches();
     }
 
     public static void dlog(String msg) {

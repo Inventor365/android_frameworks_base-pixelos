@@ -233,10 +233,18 @@ public abstract class IPackageManagerBase extends IPackageManager.Stub {
         return snapshot().checkSignatures(pkg1, pkg2, userId);
     }
 
+    static final ThreadLocal<Boolean> sInRemoteTransact =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
     @Override
     @Deprecated
     public final int checkUidPermission(String permName, int uid) {
-        return snapshot().checkUidPermission(permName, uid);
+        final Computer snapshot = snapshot();
+        if (sInRemoteTransact.get() && AppsFilterBase.shouldHideUidPermissions(
+                snapshot, Binder.getCallingUid(), uid)) {
+            return PackageManager.PERMISSION_DENIED;
+        }
+        return snapshot.checkUidPermission(permName, uid);
     }
 
     @Override

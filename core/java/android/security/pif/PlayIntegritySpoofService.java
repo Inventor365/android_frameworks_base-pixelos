@@ -34,7 +34,6 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class PlayIntegritySpoofService {
     private static final String TAG = "PIF";
 
-    // Minimum gap between lazy config load retries (see ensureLoaded()).
     private static final long LOAD_RETRY_INTERVAL_MS = 5000;
 
     private static final String DROIDGUARD_PACKAGE = "com.google.android.gms.unstable";
@@ -93,6 +92,7 @@ public final class PlayIntegritySpoofService {
     // spoof the configured FINGERPRINT field only, or any other value = use that literal
     // string as a custom FINGERPRINT to serve to Play Store instead of the DroidGuard one.
     private volatile String mSpoofVendingFinger = "0";
+    private volatile boolean mSpoofVendingFingerExplicit = false;
     // 0 = disabled, 1 = spoof Play Store's SDK_INT to 32, N > 1 = spoof it to N.
     // Never raises SDK_INT above the real one.
     private volatile int mSpoofVendingSdk = 0;
@@ -100,6 +100,11 @@ public final class PlayIntegritySpoofService {
     // this process. Static so AndroidKeyStoreSpi can check it without an instance.
     private static volatile boolean sBlockCertificateChain = false;
     private volatile boolean mDebug = false;
+
+    /** Build fields that have a *_FOR_ATTESTATION twin read by KeyMint attestation. */
+    private static final String[] ATTESTATION_ID_KEYS = {
+        "MANUFACTURER", "BRAND", "DEVICE", "PRODUCT", "MODEL"
+    };
 
     private final Map<String, String> mBuildFields = new ConcurrentHashMap<>();
 
@@ -113,7 +118,7 @@ public final class PlayIntegritySpoofService {
     public static synchronized PlayIntegritySpoofService getInstance() {
         if (sInstance == null) {
             sInstance = new PlayIntegritySpoofService();
-            sInstance.loadConfig();
+            sInstance.ensureLoaded();
         }
         return sInstance;
     }
@@ -146,7 +151,14 @@ public final class PlayIntegritySpoofService {
         mLastLoadAttempt = SystemClock.uptimeMillis();
         mBuildFields.clear();
         mConfigLoaded = false;
-
+        mVerboseLogs = 0;
+        mSpoofBuild = true;
+        mSpoofProvider = false;
+        mSpoofSignature = false;
+        mSpoofVendingFinger = "0";
+        mSpoofVendingFingerExplicit = false;
+        mSpoofVendingSdk = 0;
+        mDebug = false;
         IActivityManager am = ActivityManager.getService();
         if (am == null) {
             if (!mLoadFailureLogged) {
@@ -189,6 +201,13 @@ public final class PlayIntegritySpoofService {
             deriveFieldsFromFingerprint();
             deriveSecurityPatchAndInitialSdk();
 
+            for (String key : ATTESTATION_ID_KEYS) {
+                String value = mBuildFields.get(key);
+                if (value != null && !value.isEmpty()) {
+                    mBuildFields.put(key + "_FOR_ATTESTATION", value);
+                }
+            }
+
             mLoadFailureLogged = false;
             mConfigLoaded = true;
             Log.i(TAG, "PIF config loaded, fields=" + mBuildFields.size());
@@ -198,7 +217,7 @@ public final class PlayIntegritySpoofService {
     }
 
     /**
-     * Fills BRAND / PRODUCT / DEVICE / ID / DISPLAY / INCREMENTAL / TYPE / TAGS / RELEASE from
+     * Fills BRAND / PRODUCT / DEVICE / ID / INCREMENTAL / TYPE / TAGS / RELEASE from
      * FINGERPRINT when the config doesn't set them, like PIF's migrate.sh does.
      * Without this DroidGuard sees the spoofed FINGERPRINT next to the ROM's own
      * Build fields, which is easy to cross-check.
@@ -221,20 +240,10 @@ public final class PlayIntegritySpoofService {
             mBuildFields.putIfAbsent("PRODUCT", head[1]);
             mBuildFields.putIfAbsent("DEVICE", head[2]);
         }
-        String release = mBuildFields.get("RELEASE");
-        if (release == null || release.isEmpty()) {
-            release = rest[0];
-        }
-        // A Canary fingerprint puts the literal CANARY where the release goes.
-        if ("CANARY".equalsIgnoreCase(release)) {
-            final String own = Build.VERSION.RELEASE;
-            release = (own == null || own.isEmpty()) ? null : own;
-        }
-        if (release != null && !release.isEmpty()) {
-            mBuildFields.put("RELEASE", release);
-        }
+        // A Canary fingerprint says CANARY here, which isn't a release; keep a numeric one.
+        final String release = PixelDeviceRepository.releaseFromFingerprint(fp);
+        if (release != null) mBuildFields.putIfAbsent("RELEASE", release);
         mBuildFields.putIfAbsent("ID", rest[1]);
-        mBuildFields.putIfAbsent("DISPLAY", mBuildFields.get("ID"));
         mBuildFields.putIfAbsent("INCREMENTAL", incrementalAndType[0]);
         mBuildFields.putIfAbsent("TYPE", incrementalAndType[1]);
         mBuildFields.putIfAbsent("TAGS", rest[3]);
@@ -242,7 +251,7 @@ public final class PlayIntegritySpoofService {
 
     /**
      * Keeps SECURITY_PATCH and DEVICE_INITIAL_SDK_INT in step with the spoofed
-     * profile, matching what SpoofManager stages for bionic. A missing patch is
+     * profile, matching what AxSpoofManager stages for bionic. A missing patch is
      * taken from the build ID, and a known Pixel codename always gets its own launch
      * SDK rather than a stale configured one.
      */
@@ -322,7 +331,7 @@ public final class PlayIntegritySpoofService {
                 mSpoofBuild = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
             case "spoofProps":
-                // Read by SpoofManager, which stages the prop overrides for bionic.
+                // Read by AxSpoofManager, which stages the prop overrides for bionic.
                 break;
             case "spoofProvider":
                 mSpoofProvider = "1".equals(value) || "true".equalsIgnoreCase(value);
@@ -332,15 +341,17 @@ public final class PlayIntegritySpoofService {
                 break;
             case "spoofVendingFinger":
                 mSpoofVendingFinger = value;
+                mSpoofVendingFingerExplicit = true;
                 break;
             case "spoofVendingBuild":
                 // Deprecated key from before this service matched upstream's
                 // FINGERPRINT-only vending spoof. Only honored as a fallback if
                 // spoofVendingFinger hasn't already been set by this config.
-                if ("0".equals(mSpoofVendingFinger)
+                if (!mSpoofVendingFingerExplicit
                         && ("1".equals(value) || "true".equalsIgnoreCase(value))) {
                     Log.w(TAG, "spoofVendingBuild is deprecated, treating as spoofVendingFinger=1");
                     mSpoofVendingFinger = "1";
+                    mSpoofVendingFingerExplicit = true;
                 }
                 break;
             case "spoofVendingSdk":
@@ -350,7 +361,7 @@ public final class PlayIntegritySpoofService {
                 mDebug = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
             default:
-                // "*.build.id" style keys are system prop overrides. SpoofManager
+                // "*.build.id" style keys are system prop overrides. AxSpoofManager
                 // stages those for bionic, they are not Build fields.
                 if (!key.contains(".") && !key.startsWith("*")) {
                     mBuildFields.put(key, value);
@@ -442,12 +453,24 @@ public final class PlayIntegritySpoofService {
         String setting = mSpoofVendingFinger;
         if (setting == null || setting.isEmpty()
                 || "0".equals(setting) || "false".equalsIgnoreCase(setting)) {
+            // Guard against ROM builds whose baked Build.FINGERPRINT is an ephemeral
+            // CANARY or test/dev-keys print (which expires and breaks Play Store
+            // certification and STRONG integrity even when vending spoofing is disabled).
+            if (isUncertifiedOrEphemeralRomFingerprint()) {
+                return mBuildFields.get("FINGERPRINT");
+            }
             return null;
         }
         if ("1".equals(setting) || "true".equalsIgnoreCase(setting)) {
             return mBuildFields.get("FINGERPRINT");
         }
         return setting;
+    }
+
+    private static boolean isUncertifiedOrEphemeralRomFingerprint() {
+        final String fp = Build.FINGERPRINT;
+        if (fp == null || fp.isEmpty()) return true;
+        return fp.contains(":CANARY/") || fp.endsWith("test-keys") || fp.endsWith("dev-keys");
     }
 
     /**
@@ -684,7 +707,7 @@ public final class PlayIntegritySpoofService {
             int oldValue = field.getInt(null);
             if (oldValue != targetSdk) {
                 setStaticField(field, targetSdk);
-                Log.d(TAG + "/Java:DG", "[SDK_INT]: " + oldValue + " -> " + targetSdk);
+                Log.d(TAG + "/Java:PS", "[SDK_INT]: " + oldValue + " -> " + targetSdk);
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to spoof SDK_INT", e);
@@ -817,6 +840,9 @@ public final class PlayIntegritySpoofService {
      * {@link #isConfigLoaded()} as well.
      */
     public boolean isSpoofBuildEnabled() {
+        if (!DROIDGUARD_PACKAGE.equals(ActivityThread.currentProcessName())) {
+            return false;
+        }
         ensureLoaded();
         return mSpoofBuild && mConfigLoaded;
     }

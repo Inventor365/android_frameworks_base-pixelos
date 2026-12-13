@@ -33,6 +33,7 @@ import android.os.UserHandle;
 import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.ArraySet;
+import android.util.Pair;
 import android.util.Slog;
 import android.util.SparseArray;
 
@@ -49,10 +50,12 @@ import com.android.server.utils.WatchedArrayMap;
 import com.android.server.utils.WatchedArraySet;
 import com.android.server.utils.WatchedSparseBooleanMatrix;
 import com.android.server.utils.WatchedSparseSetArray;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 
 import java.io.PrintWriter;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -322,6 +325,277 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
         return targetUid == Process.getAppUidForSdkSandboxUid(callingUid);
     }
 
+    private static final String PACKAGE_SYSTEMUI = "com.android.systemui";
+
+    /** Root managers, hooking frameworks and root-cloaking apps. */
+    private static final Set<String> ROOT_PACKAGES = Set.of(
+            "com.topjohnwu.magisk",
+            "io.github.vvb2060.magisk",
+            "eu.chainfire.supersu",
+            "com.koushikdutta.superuser",
+            "com.noshufou.android.su",
+            "com.noshufou.android.su.elite",
+            "com.thirdparty.superuser",
+            "com.yellowes.su",
+            "me.weishu.kernelsu",
+            "me.bmax.apatch",
+            "com.kingroot.kinguser",
+            "com.kingo.root",
+            "com.smedialink.oneclickroot",
+            "com.zhiqupk.root.global",
+            "com.alephzain.framaroot",
+            "com.devadvance.rootcloak",
+            "com.devadvance.rootcloakplus",
+            "de.robv.android.xposed.installer",
+            "com.saurik.substrate",
+            "com.amphoras.hidemyroot",
+            "com.amphoras.hidemyrootadfree",
+            "com.formyhm.hiderootPremium",
+            "com.formyhm.hideroot",
+            "com.koushikdutta.rommanager",
+            "com.koushikdutta.rommanager.license",
+            "com.dimonvideo.luckypatcher",
+            "com.chelpus.lackypatch",
+            "com.chelpus.luckypatcher",
+            "com.solohsu.android.edxp.manager",
+            "org.meowcat.edxposed.manager",
+            "org.lsposed.manager",
+            "cc.madkite.freedom",
+            "com.ramdroid.appquarantine",
+            "com.ramdroid.appquarantinepro",
+            "com.zachspong.temprootremovejb"
+    );
+
+    private static final Set<String> ROM_PACKAGES_EXACT = Set.of(
+            "lineageos.platform",
+            "android.overlay.lineage"
+    );
+
+    private static final String[] ROM_FEATURE_AND_LIB_PREFIXES = {
+            "org.lineageos.",
+            "lineageos.",
+            "com.libremobileos.",
+            "com.crdroid.",
+            "com.android.axion.",
+            "com.axion.",
+            "co.aospa.",
+            "io.chaldeaprjkt.",
+            "org.evolution.",
+            "org.lunaris.",
+            "com.lunaris.",
+            "org.omnirom.",
+            "org.protonaosp.",
+            "org.neoteric.",
+            "com.neoteric.",
+            "com.penguin.",
+            "org.penguin.",
+            "com.pixelos.",
+            "org.pixelos.",
+            "com.resurrection.",
+            "org.resurrection.",
+    };
+
+    private static final String[] ROM_PACKAGE_PREFIXES = {
+            "org.lineageos.",
+            "lineageos.",
+            "com.android.settings.lineage.",
+            "co.aospa.",
+            "org.protonaosp.",
+            "org.omnirom.",
+            "com.android.axion.",
+            "com.axion.",
+            "com.libremobileos.",
+            "com.crdroid.",
+            "io.chaldeaprjkt.",
+            "org.evolution.",
+            "org.lunaris.",
+            "com.lunaris.",
+            "com.andromeda.haptics",
+            "org.neoteric.",
+            "com.neoteric.",
+            "com.penguin.",
+            "org.penguin.",
+            "org.clover.",
+            "com.clover.",
+            "com.pixelos.",
+            "org.pixelos.",
+            "com.resurrection.",
+            "org.resurrection.",
+    };
+
+    public static boolean isHiddenPackage(@Nullable String packageName) {
+        return packageName != null
+                && (ROOT_PACKAGES.contains(packageName)
+                        || ROM_PACKAGES_EXACT.contains(packageName)
+                        || isRomPackage(packageName));
+    }
+
+    private static boolean isRomPackage(@NonNull String packageName) {
+        for (String prefix : ROM_PACKAGE_PREFIXES) {
+            if (packageName.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isHiddenRomFeature(@Nullable String featureName) {
+        if (featureName == null) {
+            return false;
+        }
+        for (String prefix : ROM_FEATURE_AND_LIB_PREFIXES) {
+            if (featureName.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isHiddenRomSharedLibrary(@Nullable String libName) {
+        return isHiddenRomFeature(libName);
+    }
+
+    public static boolean canCallerAccessHiddenPackages(@NonNull Computer snapshot,
+            int callingUid) {
+        final int callingAppId = UserHandle.getAppId(callingUid);
+        if (callingAppId < Process.FIRST_APPLICATION_UID) {
+            return true;
+        }
+        final Pair<PackageStateInternal, SharedUserApi> p =
+                snapshot.getPackageOrSharedUser(callingAppId);
+        final Object callingSetting = p == null ? null
+                : (p.first != null ? p.first : p.second);
+        return canAccessHiddenPackages(snapshot, callingUid, callingSetting);
+    }
+
+    public static boolean shouldHideFromUid(@NonNull Computer snapshot, int callingUid,
+            @Nullable String targetPackageName) {
+        if (!isHiddenPackage(targetPackageName)) {
+            return false;
+        }
+        final int callingAppId = UserHandle.getAppId(callingUid);
+        if (callingAppId < Process.FIRST_APPLICATION_UID) {
+            return false;
+        }
+        final PackageStateInternal target = snapshot.getPackageStateInternal(targetPackageName);
+        if (target != null && target.getAppId() == callingAppId) {
+            return false;
+        }
+        return !canCallerAccessHiddenPackages(snapshot, callingUid);
+    }
+
+    public static boolean shouldHideUidPermissions(@NonNull PackageDataSnapshot snapshot,
+            int callingUid, int targetUid) {
+        if (callingUid == targetUid || !(snapshot instanceof Computer)) {
+            return false;
+        }
+        final int callingAppId = UserHandle.getAppId(callingUid);
+        if (callingAppId < Process.FIRST_APPLICATION_UID) {
+            return false;
+        }
+        final int targetAppId = UserHandle.getAppId(targetUid);
+        if (targetAppId < Process.FIRST_APPLICATION_UID) {
+            return false;
+        }
+        final Computer computer = (Computer) snapshot;
+        final Pair<PackageStateInternal, SharedUserApi> callingPair =
+                computer.getPackageOrSharedUser(callingAppId);
+        final Object callingSetting = callingPair == null ? null
+                : (callingPair.first != null ? callingPair.first : callingPair.second);
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null && appHide.shouldHideUidPermissions(snapshot, callingUid, targetUid)) {
+            return true;
+        }
+        if (canAccessHiddenPackages(computer, callingUid, callingSetting)) {
+            return false;
+        }
+        final Pair<PackageStateInternal, SharedUserApi> targetPair =
+                computer.getPackageOrSharedUser(targetAppId);
+        if (targetPair == null) {
+            return false;
+        }
+        if (targetPair.first != null) {
+            return isHiddenPackage(targetPair.first.getPackageName());
+        }
+        if (targetPair.second != null) {
+            final ArraySet<? extends PackageStateInternal> pkgs =
+                    targetPair.second.getPackageStates();
+            if (pkgs.isEmpty()) {
+                return false;
+            }
+            for (int i = pkgs.size() - 1; i >= 0; i--) {
+                if (!isHiddenPackage(pkgs.valueAt(i).getPackageName())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean canAccessHiddenPackages(@NonNull Computer snapshot, int callingUid,
+            @Nullable Object callingSetting) {
+        final int callingAppId = UserHandle.getAppId(callingUid);
+        if (callingAppId < Process.FIRST_APPLICATION_UID) {
+            return true;
+        }
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null && appHide.isUnrestrictedCaller(callingSetting)) {
+            return true;
+        }
+        final int callingUserId = UserHandle.getUserId(callingUid);
+        if (callingSetting instanceof PackageStateInternal) {
+            final PackageStateInternal ps = (PackageStateInternal) callingSetting;
+            if (ps.hasSharedUser()) {
+                final SharedUserApi sharedUser = snapshot.getSharedUser(ps.getSharedUserAppId());
+                if (sharedUser != null) {
+                    return canSharedUserAccessHiddenPackages(snapshot, sharedUser,
+                            callingUserId);
+                }
+            }
+            return isTrustedCaller(snapshot, ps, callingUserId);
+        }
+        if (callingSetting instanceof SharedUserApi) {
+            return canSharedUserAccessHiddenPackages(snapshot, (SharedUserApi) callingSetting,
+                    callingUserId);
+        }
+        return false;
+    }
+
+    private static boolean canSharedUserAccessHiddenPackages(@NonNull Computer snapshot,
+            @NonNull SharedUserApi sharedUser, int userId) {
+        if (sharedUser.isPrivileged()) {
+            return true;
+        }
+        for (PackageStateInternal ps : sharedUser.getPackageStates()) {
+            if (ps != null && isTrustedCaller(snapshot, ps, userId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTrustedCaller(@NonNull Computer snapshot,
+            @NonNull PackageStateInternal ps, int userId) {
+        if (ps.isSystem() || ps.isPrivileged()) {
+            return true;
+        }
+        final String packageName = ps.getPackageName();
+        if (PACKAGE_SYSTEMUI.equals(packageName)) {
+            return true;
+        }
+        return isDefaultLauncher(snapshot, packageName, userId);
+    }
+
+    private static boolean isDefaultLauncher(@NonNull Computer snapshot,
+            @Nullable String packageName, int userId) {
+        if (packageName == null || !(snapshot instanceof ComputerEngine)) {
+            return false;
+        }
+        final android.content.ComponentName defaultHome = snapshot.getDefaultHomeActivity(userId);
+        return defaultHome != null && packageName.equals(defaultHome.getPackageName());
+    }
+
     /**
      * See
      * {@link AppsFilterSnapshot#shouldFilterApplication(PackageDataSnapshot, int, Object,
@@ -334,17 +608,32 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
             Trace.traceBegin(TRACE_TAG_PACKAGE_MANAGER, "shouldFilterApplication");
         }
         try {
-            int callingAppId = UserHandle.getAppId(callingUid);
-            if (callingAppId < Process.FIRST_APPLICATION_UID
-                    || targetPkgSetting.getAppId() < Process.FIRST_APPLICATION_UID
-                    || callingAppId == targetPkgSetting.getAppId()) {
+            final int callingAppId = UserHandle.getAppId(callingUid);
+            final int targetAppId = targetPkgSetting.getAppId();
+            if (callingAppId < Process.FIRST_APPLICATION_UID || callingAppId == targetAppId) {
                 return false;
-            } else if (Process.isSdkSandboxUid(callingAppId)) {
-                final int targetAppId = targetPkgSetting.getAppId();
+            }
+            final Computer computer = (Computer) snapshot;
+            if (isHiddenPackage(targetPkgSetting.getPackageName())
+                    && !canAccessHiddenPackages(computer, callingUid, callingSetting)) {
+                if (DEBUG_LOGGING || mFeatureConfig.isLoggingEnabled(callingAppId)) {
+                    log(callingSetting, targetPkgSetting, "BLOCKED (hidden package)");
+                }
+                return true;
+            }
+            final AppHidePolicyService appHide = AppHidePolicyService.get();
+            if (appHide != null && appHide.shouldHideForAppsFilter(
+                    computer, callingUid, callingSetting, targetPkgSetting.getPackageName())) {
+                return true;
+            }
+            if (targetAppId < Process.FIRST_APPLICATION_UID) {
+                return false;
+            }
+            if (Process.isSdkSandboxUid(callingAppId)) {
                 final int targetUid = UserHandle.getUid(userId, targetAppId);
                 // we only allow sdk sandbox processes access to forcequeryable packages or
                 // if the target app is the sandbox's client app
-                return !isForceQueryable(targetPkgSetting.getAppId())
+                return !isForceQueryable(targetAppId)
                         && !isImplicitlyQueryable(callingUid, targetUid)
                         && !isQueryableBySdkSandbox(callingUid, targetUid);
             } else if (Process.isPrivateComputeCoreUid(callingAppId)) {

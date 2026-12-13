@@ -128,6 +128,20 @@
    <!-- Defines the actions shown in advanced reboot submenu -->
    <java-symbol type="array" name="config_restartActionsList" />
 
+    <!-- ActionUtils -->
+    <java-symbol type="anim" name="last_app_in" />
+    <java-symbol type="anim" name="last_app_out" />
+    <java-symbol type="string" name="app_killed_message" />
+
+    <!-- Pocket Lock & Pocket Service -->
+    <java-symbol type="layout" name="pocket_lock_view" />
+    <java-symbol type="string" name="config_pocketBridgeSysfsInpocket" />
+    <java-symbol type="bool" name="config_pocketModeSupported" />
+    <java-symbol type="bool" name="config_pocketUseLightSensor" />
+    <java-symbol type="string" name="config_pocketJudgeVendorSensorName" />
+    <java-symbol type="dimen" name="config_pocketJudgeVendorSensorValue" />
+    <java-symbol type="string" name="config_pocketJudgeVendorProximitySensorName" />
+
     <!-- Pinned above the auto-assigned range so aapt2 does not fill framework ID gaps. -->
     <java-symbol type="string" name="config_lightFontFamily" id="0x0104f000" />
     <java-symbol type="string" name="config_regularFontFamily" id="0x0104f001" />

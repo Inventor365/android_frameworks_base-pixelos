@@ -865,6 +865,35 @@ public final class UsageEvents implements Parcelable {
     }
 
     /**
+     * Filters events in-place before parceling, keeping {@code mEventCount} synchronized.
+     *
+     * @return number of events removed
+     * @hide
+     */
+    public int filterHiddenPackages(@NonNull java.util.function.Predicate<String> shouldHide) {
+        if (mEventsToWrite == null || mEventsToWrite.isEmpty()) return 0;
+        final int origSize = mEventsToWrite.size();
+        ArrayList<Event> filtered = null;
+        for (int i = 0; i < origSize; i++) {
+            Event ev = mEventsToWrite.get(i);
+            if (ev != null && shouldHide.test(ev.getPackageName())) {
+                if (filtered == null) {
+                    filtered = new ArrayList<>(origSize - 1);
+                    for (int j = 0; j < i; j++) {
+                        filtered.add(mEventsToWrite.get(j));
+                    }
+                }
+            } else if (filtered != null) {
+                filtered.add(ev);
+            }
+        }
+        if (filtered == null) return 0;
+        mEventsToWrite = filtered;
+        mEventCount = filtered.size();
+        return origSize - mEventCount;
+    }
+
+    /**
      * Returns the number of events.
      * @hide
      */

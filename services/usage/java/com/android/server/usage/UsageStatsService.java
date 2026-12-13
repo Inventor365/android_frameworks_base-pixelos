@@ -116,6 +116,7 @@ import com.android.server.LocalServices;
 import com.android.server.SystemService;
 import com.android.server.pm.UserManagerInternal;
 import com.android.server.usage.AppStandbyInternal.AppIdleStateChangeListener;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.utils.AlarmQueue;
 
 import libcore.util.EmptyArray;
@@ -2361,8 +2362,10 @@ public class UsageStatsService extends SystemService implements
                 if (hideLocusIdEvents) flags |= UsageEvents.HIDE_LOCUS_EVENTS;
                 if (obfuscateNotificationEvents) flags |= UsageEvents.OBFUSCATE_NOTIFICATION_EVENTS;
 
-                return UsageStatsService.this.queryEventsWithQueryFilters(userId,
-                        beginTime, endTime, flags, eventTypeFilter, pkgNameFilter);
+                final UsageEvents events = UsageStatsService.this.queryEventsWithQueryFilters(
+                        userId, beginTime, endTime, flags, eventTypeFilter, pkgNameFilter);
+                filterUsageEventsForCaller(callingPackage, events);
+                return events;
             } finally {
                 Binder.restoreCallingIdentity(token);
             }
@@ -2414,7 +2417,9 @@ public class UsageStatsService extends SystemService implements
                 final List<UsageStats> results = UsageStatsService.this.queryUsageStats(
                         userId, bucketType, beginTime, endTime, obfuscateInstantApps);
                 if (results != null) {
-                    return new ParceledListSlice<>(results);
+                    final List<UsageStats> filtered =
+                            filterUsageStatsForCaller(callingPackage, results);
+                    return new ParceledListSlice<>(filtered);
                 }
             } finally {
                 Binder.restoreCallingIdentity(token);
@@ -2575,10 +2580,51 @@ public class UsageStatsService extends SystemService implements
 
             final long token = Binder.clearCallingIdentity();
             try {
-                return UsageStatsService.this.queryEventsForPackage(userId, beginTime,
-                        endTime, pkg, true);
+                final UsageEvents events = UsageStatsService.this.queryEventsForPackage(
+                        userId, beginTime, endTime, pkg, true);
+                filterUsageEventsForCaller(callingPackage, events);
+                return events;
             } finally {
                 Binder.restoreCallingIdentity(token);
+            }
+        }
+
+        private List<UsageStats> filterUsageStatsForCaller(
+                String callingPackage, List<UsageStats> stats) {
+            final AppHidePolicyService appHide = AppHidePolicyService.get();
+            if (appHide == null || !appHide.isCallerScoped(callingPackage)) {
+                return stats;
+            }
+            ArrayList<UsageStats> filtered = null;
+            final int size = stats.size();
+            for (int i = 0; i < size; i++) {
+                UsageStats us = stats.get(i);
+                if (us != null && appHide.shouldHide(callingPackage, us.getPackageName())) {
+                    if (filtered == null) {
+                        filtered = new ArrayList<>(size - 1);
+                        for (int j = 0; j < i; j++) filtered.add(stats.get(j));
+                    }
+                } else if (filtered != null) {
+                    filtered.add(us);
+                }
+            }
+            if (filtered != null) {
+                appHide.recordPmFilter(callingPackage, size - filtered.size());
+                return filtered;
+            }
+            return stats;
+        }
+
+        private void filterUsageEventsForCaller(String callingPackage, UsageEvents events) {
+            if (events == null) return;
+            final AppHidePolicyService appHide = AppHidePolicyService.get();
+            if (appHide == null || !appHide.isCallerScoped(callingPackage)) {
+                return;
+            }
+            int removed = events.filterHiddenPackages(
+                    pkg -> pkg != null && appHide.shouldHide(callingPackage, pkg));
+            if (removed > 0) {
+                appHide.recordPmFilter(callingPackage, removed);
             }
         }
 

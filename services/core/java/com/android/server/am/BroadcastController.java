@@ -122,6 +122,8 @@ import com.android.server.pm.SaferIntentUtils;
 import com.android.server.pm.UserManagerInternal;
 import com.android.server.pm.snapshot.PackageDataSnapshot;
 import com.android.server.sdksandbox.SdkSandboxManagerLocal;
+import com.android.server.spoof.apphide.AppHideConstants;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.utils.Slogf;
 
 import dalvik.annotation.optimization.NeverCompile;
@@ -613,15 +615,24 @@ class BroadcastController {
                 for (int i = 0; i < stickyCount; i++) {
                     final StickyBroadcast broadcast = allSticky.get(i);
                     final int originalStickyCallingUid = allSticky.get(i).originalCallingUid;
+                    Intent stickyIntent = broadcast.intent;
+                    if (stickyIntent != null
+                            && AppHideConstants.ACTION_USB_STATE.equals(stickyIntent.getAction())) {
+                        final AppHidePolicyService appHide = AppHidePolicyService.get();
+                        if (appHide != null && appHide.shouldStripUsbAdbForPackage(callerPackage)) {
+                            stickyIntent = new Intent(stickyIntent);
+                            stickyIntent.removeExtra(AppHideConstants.USB_FUNCTION_ADB);
+                        }
+                    }
                     // TODO(b/281889567): consider using checkComponentPermission instead of
                     //  canAccessUnexportedComponents
                     if (sticky == null && (exported || originalStickyCallingUid == callingUid
                             || ActivityManager.canAccessUnexportedComponents(
                             originalStickyCallingUid))) {
-                        sticky = broadcast.intent;
+                        sticky = stickyIntent;
                     }
                     BroadcastQueue queue = mBroadcastQueue;
-                    BroadcastRecord r = new BroadcastRecord(queue, broadcast.intent, null, null,
+                    BroadcastRecord r = new BroadcastRecord(queue, stickyIntent, null, null,
                             null, -1  /*callingPid*/, -1 /*callingUid*/, false, null, null, null,
                             null, OP_NONE,
                             BroadcastOptions.makeWithDeferUntilActive(broadcast.deferUntilActive),
@@ -967,6 +978,22 @@ class BroadcastController {
 
         intent = new Intent(intent);
         broadcastSentEventRecord.setIntent(intent);
+        if (AppHideConstants.ACTION_USB_STATE.equals(intent.getAction())) {
+            final BiFunction<Integer, Bundle, Bundle> origFilter = filterExtrasForReceiver;
+            filterExtrasForReceiver = (receiverUid, extras) -> {
+                Bundle filtered = origFilter != null
+                        ? origFilter.apply(receiverUid, extras) : extras;
+                if (filtered != null && filtered.containsKey(AppHideConstants.USB_FUNCTION_ADB)) {
+                    final AppHidePolicyService appHide = AppHidePolicyService.get();
+                    if (appHide != null && appHide.shouldStripUsbAdbForUid(receiverUid)) {
+                        Bundle copy = new Bundle(filtered);
+                        copy.remove(AppHideConstants.USB_FUNCTION_ADB);
+                        return copy;
+                    }
+                }
+                return filtered;
+            };
+        }
         broadcastSentEventRecord.setOriginalIntentFlags(intent.getFlags());
         broadcastSentEventRecord.setSenderUid(callingUid);
         broadcastSentEventRecord.setRealSenderUid(realCallingUid);

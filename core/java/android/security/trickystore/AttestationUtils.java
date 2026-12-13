@@ -36,7 +36,7 @@ import java.security.cert.*;
 public final class AttestationUtils {
     private static final String TAG = "AttestationUtils";
 
-    private static final File CONFIG_DIR = new File("/data/adb/tricky_store");
+    private static final File CONFIG_DIR = new File("/data/system/trickystore");
     private static final File BOOT_KEY_FILE = new File(CONFIG_DIR, "boot_key");
     private static final File HBK_FILE = new File(CONFIG_DIR, "hbk");
 
@@ -111,6 +111,10 @@ public final class AttestationUtils {
         return true;
     }
 
+    public static boolean isNullOrZeroBootHash(byte[] hash) {
+        return isNullOrZeroBootKey(hash);
+    }
+
     public static byte[] getBootKey() {
         byte[] key = sBootKey;
         if (!isNullOrZeroBootKey(key)) return key;
@@ -118,14 +122,13 @@ public final class AttestationUtils {
             key = sBootKey;
             if (isNullOrZeroBootKey(key)) {
                 key = getBootKeyFromProp();
-                sBootKeyFallback = isNullOrZeroBootKey(key);
-                if (isNullOrZeroBootKey(key)) key = getBootKeyFromKeybox();
-                if (isNullOrZeroBootKey(key)) key = loadOrCreatePersisted(BOOT_KEY_FILE);
+                boolean fromKeybox = false;
                 if (isNullOrZeroBootKey(key)) {
-                    Log.w(TAG, "No boot key from prop or keybox, using random bytes");
-                    key = generateRandomBytes(32);
-                    writePersisted(BOOT_KEY_FILE, key);
+                    key = getBootKeyFromKeybox();
+                    fromKeybox = key != null;
                 }
+                if (isNullOrZeroBootKey(key)) key = loadOrCreatePersisted(BOOT_KEY_FILE);
+                sBootKeyFallback = fromKeybox;
                 sBootKey = key;
             }
         }
@@ -211,22 +214,22 @@ public final class AttestationUtils {
 
     public static byte[] getBootHash() {
         byte[] hash = sBootHash;
-        if (hash != null) return hash;
+        if (!isNullOrZeroBootHash(hash)) return hash;
         synchronized (AttestationUtils.class) {
             hash = sBootHash;
-            if (hash == null) {
+            if (isNullOrZeroBootHash(hash)) {
                 hash = getBootHashFromProp();
-                if (hash == null) hash = readPersisted(HBK_FILE);
-                if (hash == null && !sTeeBroken) {
+                if (isNullOrZeroBootHash(hash)) hash = readPersisted(HBK_FILE);
+                if (isNullOrZeroBootHash(hash) && !sTeeBroken) {
                     hash = extractBootHashFromTee();
-                    if (hash != null) writePersisted(HBK_FILE, hash);
+                    if (!isNullOrZeroBootHash(hash)) writePersisted(HBK_FILE, hash);
                 }
                 boolean fromKeybox = false;
-                if (hash == null) {
+                if (isNullOrZeroBootHash(hash)) {
                     hash = deriveBootHashFromKeybox();
                     fromKeybox = hash != null;
                 }
-                if (hash == null) {
+                if (isNullOrZeroBootHash(hash)) {
                     Log.w(TAG, "Failed to get boot hash from prop, disk, TEE, and keybox, using random bytes");
                     hash = generateRandomBytes(32);
                     writePersisted(HBK_FILE, hash);
@@ -240,35 +243,38 @@ public final class AttestationUtils {
 
     public static void initBootHash() {
         Log.i(TAG, "initBootHash: Starting boot hash initialization");
-        byte[] hash = getBootHashFromProp();
+        byte[] persisted = readPersisted(HBK_FILE);
+        Log.i(TAG, "initBootHash: Attempting TEE extraction");
+        byte[] hash = extractBootHashFromTee();
+        if (!isNullOrZeroBootHash(hash)) {
+            sBootHashFallback = false;
+            sBootHash = hash;
+            if (!java.util.Arrays.equals(persisted, hash)) {
+                writePersisted(HBK_FILE, hash);
+            }
+            Log.i(TAG, "initBootHash: TEE extraction successful, setting prop");
+            setVbmetaDigestProp(bytesToHex(hash));
+            return;
+        }
+        if (!isNullOrZeroBootHash(persisted)) {
+            sBootHash = persisted;
+            Log.i(TAG, "initBootHash: Boot hash loaded from disk: " + bytesToHex(persisted));
+            setVbmetaDigestProp(bytesToHex(persisted));
+            return;
+        }
+        hash = getBootHashFromProp();
         if (hash != null) {
             sBootHash = hash;
             Log.i(TAG, "initBootHash: Boot hash already set from prop: " + bytesToHex(hash));
             return;
         }
-        hash = readPersisted(HBK_FILE);
+        hash = deriveBootHashFromKeybox();
         if (hash != null) {
+            sBootHashFallback = true;
             sBootHash = hash;
-            Log.i(TAG, "initBootHash: Boot hash loaded from disk: " + bytesToHex(hash));
-            return;
-        }
-        Log.i(TAG, "initBootHash: No prop or disk state, attempting TEE extraction");
-        hash = extractBootHashFromTee();
-        if (hash != null) {
-            sBootHashFallback = false;
-            sBootHash = hash;
-            writePersisted(HBK_FILE, hash);
-            Log.i(TAG, "initBootHash: TEE extraction successful, setting prop");
-            setVbmetaDigestProp(bytesToHex(hash));
+            Log.w(TAG, "initBootHash: TEE extraction failed, using keybox-derived boot hash");
         } else {
-            hash = deriveBootHashFromKeybox();
-            if (hash != null) {
-                sBootHashFallback = true;
-                sBootHash = hash;
-                Log.w(TAG, "initBootHash: TEE extraction failed, using keybox-derived boot hash");
-            } else {
-                Log.e(TAG, "initBootHash: Failed to extract boot hash from TEE");
-            }
+            Log.e(TAG, "initBootHash: Failed to extract boot hash from TEE");
         }
     }
 
@@ -363,7 +369,8 @@ public final class AttestationUtils {
             return null;
         }
         try {
-            return hexStringToByteArray(digest);
+            byte[] hash = hexStringToByteArray(digest);
+            return isNullOrZeroBootHash(hash) ? null : hash;
         } catch (Exception e) {
             Log.e(TAG, "Failed to parse vbmeta.digest", e);
             return null;
@@ -384,14 +391,14 @@ public final class AttestationUtils {
     }
 
     public static int getAttestVersion() {
+        final int firstApiLevel = SystemProperties.getInt("ro.product.first_api_level", -1);
+        if (firstApiLevel > 0) {
+            return apiLevelToAttestVersion(firstApiLevel);
+        }
         final int sdkVersion = getSdkAttestVersion();
         final int halVersion = getKeyMintAidlVersion();
         if (halVersion > 0 && sdkVersion >= 100) {
             return Math.min(sdkVersion, halVersion * 100);
-        }
-        final int firstApiLevel = SystemProperties.getInt("ro.product.first_api_level", -1);
-        if (firstApiLevel > 0) {
-            return apiLevelToAttestVersion(firstApiLevel);
         }
         return sdkVersion;
     }
@@ -434,10 +441,10 @@ public final class AttestationUtils {
 
             int declared = findDeclaredKeyMintVersion();
             if (declared < 1) declared = findVintfKeyMintVersion();
-            final int running = findRunningKeyMintVersion();
-            final int detected = declared > 0
-                    ? (running > 0 ? Math.min(declared, running) : declared)
-                    : running;
+            // App processes (GMS/Vending) lack SELinux permission to find hal_keymint_service.
+            // Only query the runtime binder when VINTF did not declare a version.
+            final int running = declared > 0 ? -1 : findRunningKeyMintVersion();
+            final int detected = declared > 0 ? declared : running;
             if (detected > 0) {
                 sKeyMintAidlVersion = detected;
                 Log.i(TAG, "KeyMint default HAL version: VINTF=" + declared
@@ -625,6 +632,11 @@ public final class AttestationUtils {
             Integer parsed = parsePatchLevel(level.vendor, isLong);
             if (parsed != null) return parsed;
         }
+        String vendor = SystemProperties.get("ro.vendor.build.security_patch", "");
+        if (!vendor.isEmpty()) {
+            Integer parsed = parsePatchLevel(vendor, isLong);
+            if (parsed != null) return parsed;
+        }
         return convertPatchLevel(Build.VERSION.SECURITY_PATCH, isLong);
     }
 
@@ -664,43 +676,63 @@ public final class AttestationUtils {
                 TrickyStoreService.getInstance().getCustomPatchLevelForPackage(packages), isLong);
     }
 
+    /** Whether [value] is a YYYYMM or YYYYMMDD date, dashes optional, that exists. */
+    public static boolean isValidPatchLevel(String value) {
+        return parsePatchDate(value) != null;
+    }
+
+    /** {year, month, day} of a YYYYMM or YYYYMMDD value, dashes optional; null if invalid. */
+    private static int[] parsePatchDate(String value) {
+        if (value == null) return null;
+        String normalized = value.trim().replace("-", "");
+        if (normalized.length() != 8 && normalized.length() != 6) return null;
+        for (int i = 0; i < normalized.length(); i++) {
+            if (!Character.isDigit(normalized.charAt(i))) return null;
+        }
+        int year = Integer.parseInt(normalized.substring(0, 4));
+        int month = Integer.parseInt(normalized.substring(4, 6));
+        // A month-only value has no day; KeyMint's long form needs a real one.
+        int day = normalized.length() == 8 ? Integer.parseInt(normalized.substring(6, 8)) : 1;
+        return isValidPatchDate(year, month, day) ? new int[] {year, month, day} : null;
+    }
+
     private static Integer parsePatchLevel(String value, boolean isLong) {
         if (value == null || value.equalsIgnoreCase("no") || value.equalsIgnoreCase("prop")) {
             return null;
         }
-
-        String normalized = value.replace("-", "");
-        try {
-            if (normalized.length() == 8) {
-                int year = Integer.parseInt(normalized.substring(0, 4));
-                int month = Integer.parseInt(normalized.substring(4, 6));
-                int day = Integer.parseInt(normalized.substring(6, 8));
-                return isLong ? year * 10000 + month * 100 + day : year * 100 + month;
-            } else if (normalized.length() == 6) {
-                int year = Integer.parseInt(normalized.substring(0, 4));
-                int month = Integer.parseInt(normalized.substring(4, 6));
-                return isLong ? year * 10000 + month * 100 : year * 100 + month;
-            }
-        } catch (NumberFormatException e) {
-            Log.e(TAG, "Failed to parse patch level: " + value, e);
+        int[] date = parsePatchDate(value);
+        if (date == null) {
+            Log.e(TAG, "Invalid patch level: " + value);
+            return null;
         }
-        return null;
+        return isLong ? date[0] * 10000 + date[1] * 100 + date[2] : date[0] * 100 + date[1];
+    }
+
+    private static boolean isValidPatchDate(int year, int month, int day) {
+        return year >= 1 && month >= 1 && month <= 12 && day >= 1
+                && day <= java.time.YearMonth.of(year, month).lengthOfMonth();
     }
 
     public static int convertPatchLevel(String patchString, boolean isLong) {
         try {
             String[] parts = patchString.split("-");
-            if (isLong && parts.length >= 3) {
-                return Integer.parseInt(parts[0]) * 10000 + 
-                       Integer.parseInt(parts[1]) * 100 + 
-                       Integer.parseInt(parts[2]);
-            } else if (parts.length >= 2) {
-                return Integer.parseInt(parts[0]) * 100 + Integer.parseInt(parts[1]);
+            if (parts.length >= 2) {
+                int year = Integer.parseInt(parts[0]);
+                int month = Integer.parseInt(parts[1]);
+                int day = parts.length >= 3 ? Integer.parseInt(parts[2]) : 1;
+                if (isValidPatchDate(year, month, day)) {
+                    return isLong ? year * 10000 + month * 100 + day : year * 100 + month;
+                }
             }
         } catch (Exception e) {
-            Log.e(TAG, "Invalid patch level format: " + patchString, e);
+            // Falls through to the current date below.
         }
-        return 202404;
+        Log.e(TAG, "Invalid patch level format: " + patchString);
+        java.util.Calendar now = java.util.Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("UTC"));
+        int year = now.get(java.util.Calendar.YEAR);
+        int month = now.get(java.util.Calendar.MONTH) + 1;
+        return isLong ? year * 10000 + month * 100 + 1 : year * 100 + month;
     }
 
     public static byte[] computeModuleHash() {

@@ -7146,6 +7146,41 @@ public final class Settings {
         public static final String THREE_FINGER_GESTURE = "three_finger_gesture";
 
         /**
+         * Master toggle for Play Integrity Fix spoofing
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_PIF_ENABLED = "spoof_pif_enabled";
+
+        /**
+         * Master toggle for TrickyStore key attestation spoofing
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_ENABLED = "spoof_trickystore_enabled";
+
+        /**
+         * Master toggle for ROM-native AppHide (HMA-OSS) policy
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_APPHIDE_ENABLED = "spoof_apphide_enabled";
+
+        /**
+         * Action to perform when three fingers swipe down
+         * @hide
+         */
+        @Readable
+        public static final String KEY_THREE_FINGERS_SWIPE_ACTION = "key_three_fingers_swipe_action";
+
+        /**
+         * Whether pocket detection / pocket judge is enabled
+         * @hide
+         */
+        @Readable
+        public static final String POCKET_JUDGE = "pocket_judge";
+
+        /**
          * These are all public system settings
          *
          * @hide
@@ -7300,6 +7335,11 @@ public final class Settings {
             PRIVATE_SETTINGS.add(VIBRATE_ON_CALLWAITING);
             PRIVATE_SETTINGS.add(VIBRATE_ON_DISCONNECT);
             PRIVATE_SETTINGS.add(FORCE_FULLSCREEN_CUTOUT_APPS);
+            PRIVATE_SETTINGS.add(SPOOF_PIF_ENABLED);
+            PRIVATE_SETTINGS.add(SPOOF_TRICKYSTORE_ENABLED);
+            PRIVATE_SETTINGS.add(SPOOF_APPHIDE_ENABLED);
+            PRIVATE_SETTINGS.add(KEY_THREE_FINGERS_SWIPE_ACTION);
+            PRIVATE_SETTINGS.add(POCKET_JUDGE);
         }
 
         /**
@@ -13997,6 +14037,41 @@ public final class Settings {
         public static final String PI_PHOTOS_SPOOF = "pi_photos_spoof";
 
         /**
+         * Comma-separated package targets for PixelProps spoofing
+         * @hide
+         */
+        @Readable
+        public static final String PI_PP_TARGETS = "pi_pp_targets";
+
+        /**
+         * Selected Pixel codename model for PixelProps spoofing
+         * @hide
+         */
+        @Readable
+        public static final String PI_PP_MODEL = "pi_pp_model";
+
+        /**
+         * Whether to spoof Tensor system features for target apps
+         * @hide
+         */
+        @Readable
+        public static final String PI_TENSOR_SPOOF = "pi_tensor_spoof";
+
+        /**
+         * Comma-separated package targets for Tensor feature spoofing
+         * @hide
+         */
+        @Readable
+        public static final String TENSOR_TARGETS = "tensor_targets";
+
+        /**
+         * Whether to spoof Pixel XL props for Snapchat
+         * @hide
+         */
+        @Readable
+        public static final String PI_SNAPCHAT_SPOOF = "pi_snapchat_spoof";
+
+        /**
          * Keys we no longer back up under the current schema, but want to continue to
          * process when restoring historical backup datasets.
          *
@@ -14681,6 +14756,138 @@ public final class Settings {
          * @hide
          */
         public static final String SPOOF_TRICKYSTORE_PATCH = "spoof_trickystore_patch";
+
+        /**
+         * Timestamp of the last automatic PIF fingerprint fetch
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_PIF_LAST_AUTO_FETCH = "spoof_pif_last_auto_fetch";
+
+        /**
+         * JSON config for GameProps spoofing
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_GAMEPROPS_CONFIG = "spoof_gameprops_config";
+
+        /**
+         * Comma-separated pkg:profileId per-app device spoof map
+         * @hide
+         */
+        @Readable
+        public static final String PER_APPS_DEVICE_SPOOF = "per_apps_device_spoof";
+
+        /**
+         * Master toggle for per-app device spoofing
+         * @hide
+         */
+        @Readable
+        public static final String PER_APPS_DEVICE_SPOOF_ENABLED = "per_apps_device_spoof_enabled";
+
+        /**
+         * Cached per-app device spoof profiles
+         * @hide
+         */
+        @Readable
+        public static final String PER_APPS_DEVICE_SPOOF_CACHE = "per_apps_device_spoof_cache";
+
+        /**
+         * JSON array of user-defined custom spoof profiles
+         * @hide
+         */
+        @Readable
+        public static final String CUSTOM_SPOOF_PROFILES = "custom_spoof_profiles";
+
+        /**
+         * Master toggle for advanced per-app GPU/CPU spoofing
+         * @hide
+         */
+        @Readable
+        public static final String ADVANCED_APP_SPOOF_ENABLED = "advanced_app_spoof_enabled";
+
+        /**
+         * JSON array config for advanced per-app GPU/CPU spoofing
+         * @hide
+         */
+        @Readable
+        public static final String ADVANCED_APP_SPOOF_CONFIG = "advanced_app_spoof_config";
+
+        /**
+         * Whether automatic Duck RKP hardware keybox provisioning is enabled
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_DUCK_RKP_ENABLED = "spoof_duck_rkp_enabled";
+
+        /**
+         * Serialized automatic provisioning state for Duck RKP
+         * @hide
+         */
+        public static final String SPOOF_DUCK_RKP_AUTO_STATE = "spoof_duck_rkp_auto_state";
+
+        /**
+         * Source of the active TrickyStore keybox ("user" or empty)
+         * @hide
+         */
+        public static final String SPOOF_TRICKYSTORE_KEYBOX_SOURCE =
+                "spoof_trickystore_keybox_source";
+
+        /**
+         * Timestamp of last TrickyStore keybox revocation check
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_LAST_REVOCATION_CHECK =
+                "spoof_trickystore_last_revocation_check";
+
+        /**
+         * Result status of last TrickyStore keybox revocation check
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_LAST_REVOCATION_STATUS =
+                "spoof_trickystore_last_revocation_status";
+
+        /**
+         * Reason string for last TrickyStore keybox revocation check
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_LAST_REVOCATION_REASON =
+                "spoof_trickystore_last_revocation_reason";
+
+        /**
+         * Cached attestation root certificates for TrickyStore UI validation
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_CACHED_ROOTS =
+                "spoof_trickystore_cached_roots";
+
+        /**
+         * Timestamp of cached attestation roots
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_CACHED_ROOTS_AT =
+                "spoof_trickystore_cached_roots_at";
+
+        /**
+         * Cached revoked keybox serials
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_CACHED_REVOKED_SERIALS =
+                "spoof_trickystore_cached_revoked_serials";
+
+        /**
+         * Timestamp of cached revoked keybox serials
+         * @hide
+         */
+        @Readable
+        public static final String SPOOF_TRICKYSTORE_CACHED_REVOKED_AT =
+                "spoof_trickystore_cached_revoked_at";
     }
 
     /**
@@ -21099,6 +21306,34 @@ public final class Settings {
          */
         @Readable
         public static final String WINDOW_IGNORE_SECURE = "window_ignore_secure";
+
+        /**
+         * Allow installing older versions of existing applications (app downgrade).
+         * @hide
+         */
+        @Readable
+        public static final String PM_DOWNGRADE_ALLOWED = "pm_downgrade_allowed";
+
+        /**
+         * Hide screenshot and screen recording detection status from apps.
+         * @hide
+         */
+        @Readable
+        public static final String HIDE_SCREEN_CAPTURE_STATUS = "hide_screen_capture_status";
+
+        /**
+         * Whether detaching selected apps from Google Play Store is enabled.
+         * @hide
+         */
+        @Readable
+        public static final String PLAY_STORE_DETACH_ENABLED = "play_store_detach_enabled";
+
+        /**
+         * Colon-separated package names detached from Google Play Store.
+         * @hide
+         */
+        @Readable
+        public static final String PLAY_STORE_DETACH_APPS = "play_store_detach_apps";
 
         /**
          * Setting indicating whether Low Power Standby is enabled, if supported.

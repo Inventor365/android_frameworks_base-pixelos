@@ -151,6 +151,7 @@ import com.android.server.pm.PackageArchiver;
 import com.android.server.pm.UserActivitiesAllowlist;
 import com.android.server.power.ShutdownCheckPoints;
 import com.android.server.statusbar.StatusBarManagerInternal;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.uri.NeededUriGrants;
 import com.android.server.wm.ActivityMetricsLogger.LaunchingState;
 import com.android.server.wm.BackgroundActivityStartController.BalVerdict;
@@ -294,6 +295,10 @@ class ActivityStarter {
     private long mLastStartActivityTimeMs;
     // The reason we were trying to start the last activity
     private String mLastStartReason;
+
+    private static final String PAIRIP_LICENSE_ACTIVITY =
+            "com.pairip.licensecheck.LicenseActivity";
+    private static final String BLOCK_PAIRIP_PROP = "persist.sys.pairip.activity.block";
 
     /*
      * Request details provided through setter methods. Should be reset after {@link #execute()}
@@ -918,6 +923,15 @@ class ActivityStarter {
 
                 final long origId = Binder.clearCallingIdentity();
                 try {
+                    if (mRequest.intent != null && mRequest.intent.getComponent() != null) {
+                        final String targetPkg = mRequest.intent.getComponent().getPackageName();
+                        final String callerPkg = mRequest.callingPackage;
+                        final AppHidePolicyService appHide = AppHidePolicyService.get();
+                        if (appHide != null && appHide.shouldHideActivityLaunch(
+                                callerPkg, targetPkg)) {
+                            return ActivityManager.START_CLASS_NOT_FOUND;
+                        }
+                    }
                     res = resolveToHeavyWeightSwitcherIfNeeded();
                     if (res != START_SUCCESS) {
                         return res;
@@ -1104,6 +1118,14 @@ class ActivityStarter {
      * begins with performing several preliminary checks. The normally activity launch flow will
      * go through {@link #startActivityUnchecked} to {@link #startActivityInner}.
      */
+    private boolean shouldBlockActivity(Intent intent) {
+        if (intent == null) return false;
+        boolean enabled = android.os.SystemProperties.getBoolean(BLOCK_PAIRIP_PROP, false);
+        android.content.ComponentName component = intent.getComponent();
+        if (!enabled || component == null) return false;
+        return PAIRIP_LICENSE_ACTIVITY.equals(component.getClassName());
+    }
+
     private int executeRequest(Request request) {
         if (TextUtils.isEmpty(request.reason)) {
             throw new IllegalArgumentException("Need to specify a reason.");
@@ -1297,6 +1319,10 @@ class ActivityStarter {
                 ? options.getOptions(intent, aInfo, callerApp, mSupervisor) : null;
         final TaskDisplayArea suggestedLaunchDisplayArea =
                 computeSuggestedLaunchDisplayArea(inTask, sourceRecord, checkedOptions);
+
+        if (shouldBlockActivity(intent)) {
+            err = ActivityManager.START_CANCELED;
+        }
 
         // TODO(b/412177078): remove null check once hsuAllowlistActivities() is gone
         if (err == START_SUCCESS && mUserHelper != null) {

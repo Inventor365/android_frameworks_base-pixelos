@@ -20,6 +20,7 @@ import android.annotation.NonNull;
 import android.compat.annotation.ChangeId;
 import android.compat.annotation.Disabled;
 import android.os.Binder;
+import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.ServiceSpecificException;
@@ -94,7 +95,7 @@ public class KeyStore2 {
     // handleRemoteExceptionWithRetry which retries connecting to Keystore once in case
     // of a remote exception.
     private IKeystoreService mBinder;
-
+    private final boolean mDirect;
 
     @FunctionalInterface
     interface CheckedRemoteRequest<R> {
@@ -131,11 +132,26 @@ public class KeyStore2 {
             "android.system.keystore2.IKeystoreService/default";
 
     private KeyStore2() {
+        this(false);
+    }
+
+    private KeyStore2(boolean direct) {
         mBinder = null;
+        mDirect = direct;
     }
 
     public static KeyStore2 getInstance() {
         return new KeyStore2();
+    }
+
+    /**
+     * Returns a KeyStore2 instance that resolves the keystore2 service directly
+     * via the binder context object, bypassing process-local ServiceManager caches.
+     *
+     * @hide
+     */
+    public static KeyStore2 getDirectInstance() {
+        return new KeyStore2(true);
     }
 
     /**
@@ -147,8 +163,10 @@ public class KeyStore2 {
      */
     @NonNull private synchronized IKeystoreService getService(boolean retryLookup) {
         if (mBinder == null || retryLookup) {
-            mBinder = IKeystoreService.Stub.asInterface(ServiceManager
-                .getService(KEYSTORE2_SERVICE_NAME));
+            IBinder binder = mDirect
+                    ? ServiceManager.getServiceDirect(KEYSTORE2_SERVICE_NAME)
+                    : ServiceManager.getService(KEYSTORE2_SERVICE_NAME);
+            mBinder = IKeystoreService.Stub.asInterface(binder);
         }
         if (mBinder == null) {
             throw new IllegalStateException(
