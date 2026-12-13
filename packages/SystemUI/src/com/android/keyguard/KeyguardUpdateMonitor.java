@@ -3831,10 +3831,14 @@ public class KeyguardUpdateMonitor implements TrustManager.TrustListener, CoreSt
             return true;
         }
 
-        // change in charging current while plugged in
-        if (nowPluggedIn && current.maxChargingWattage != old.maxChargingWattage) {
+        // change in charging current/voltage/temp while plugged in
+        if (nowPluggedIn && (current.maxChargingWattage != old.maxChargingWattage
+                || current.maxChargingCurrent != old.maxChargingCurrent
+                || current.maxChargingVoltage != old.maxChargingVoltage
+                || current.temperature != old.temperature)) {
             return true;
         }
+
 
         // change in battery is present or not
         if (old.present != current.present) {

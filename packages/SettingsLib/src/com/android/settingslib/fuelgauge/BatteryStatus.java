@@ -61,7 +61,10 @@ public class BatteryStatus {
     public final int plugged;
     public final int health;
     public final int chargingStatus;
+    public final int maxChargingCurrent;
+    public final int maxChargingVoltage;
     public final int maxChargingWattage;
+    public final int temperature;
     public final boolean present;
     public final Optional<Boolean> incompatibleCharger;
     public final boolean oemFastCharging;
@@ -78,7 +81,10 @@ public class BatteryStatus {
         this.level = level;
         this.plugged = plugged;
         this.chargingStatus = chargingStatus;
+        this.maxChargingCurrent = -1;
+        this.maxChargingVoltage = -1;
         this.maxChargingWattage = maxChargingWattage;
+        this.temperature = -1;
         this.present = present;
         this.incompatibleCharger = Optional.empty();
         this.health = BATTERY_HEALTH_UNKNOWN;
@@ -106,7 +112,17 @@ public class BatteryStatus {
         oemFastCharging = batteryChangedIntent.getBooleanExtra(EXTRA_OEM_FAST_CHARGING, false);
 
         maxChargingWattage = calculateMaxChargingMicroWatt(batteryChangedIntent);
+        maxChargingCurrent = batteryChangedIntent.getIntExtra(
+                BatteryManager.EXTRA_MAX_CHARGING_CURRENT, -1);
+        int maxChargingMicroVolt = batteryChangedIntent.getIntExtra(
+                BatteryManager.EXTRA_MAX_CHARGING_VOLTAGE, -1);
+        if (maxChargingMicroVolt <= 0) {
+            maxChargingMicroVolt = DEFAULT_CHARGING_VOLTAGE_MICRO_VOLT;
+        }
+        maxChargingVoltage = maxChargingMicroVolt;
+        temperature = batteryChangedIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
     }
+
 
     /** Determine whether the device is plugged. */
     public boolean isPluggedIn() {

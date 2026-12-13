@@ -171,6 +171,7 @@ import com.android.server.contentsuggestions.ContentSuggestionsManagerService;
 import com.android.server.contextualsearch.ContextualSearchManagerService;
 import com.android.server.coverage.CoverageService;
 import com.android.server.cpu.CpuMonitorService;
+import com.android.server.custom.RunawayDaemonGuard;
 import com.android.server.credentials.CredentialManagerService;
 import com.android.server.criticalevents.CriticalEventLog;
 import com.android.server.custom.CustomDeviceConfigService;
@@ -2230,6 +2231,10 @@ public final class SystemServer implements Dumpable {
             } catch (Throwable e) {
                 reportWtf("initializing NetworkStackClient", e);
             }
+            t.traceEnd();
+
+            t.traceBegin("StartRunawayDaemonGuard");
+            mSystemServiceManager.startService(RunawayDaemonGuard.class);
             t.traceEnd();
 
             t.traceBegin("StartNetworkManagementService");

@@ -6449,10 +6449,11 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             // until the runnable actually executes.
             mScreenLockTimeout.setLockOptions(options);
         }
-        mHandler.post(mScreenLockTimeout);
         synchronized (mScreenLockTimeout) {
             mLockNowPending = true;
         }
+        mHandler.post(mScreenLockTimeout);
+
     }
 
     // TODO (b/113840485): Move this logic to DisplayPolicy when lockscreen supports multi-display.

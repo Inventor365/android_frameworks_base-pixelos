@@ -232,8 +232,12 @@ public class KeyguardIndicationController {
     private boolean mEnableBatteryDefender;
     private boolean mBatteryDead;
     private boolean mIncompatibleCharger;
+    private int mChargingCurrent;
+    private int mChargingVoltage;
     private int mChargingWattage;
+    private int mTemperature;
     private int mBatteryLevel = -1;
+
     private boolean mBatteryPresent = true;
     protected long mChargingTimeRemaining;
     private Pair<String, BiometricSourceType> mBiometricErrorMessageToShowOnScreenOn;
@@ -1272,6 +1276,19 @@ public class KeyguardIndicationController {
         return computePowerChargingStringIndication();
     }
 
+    private float getChargingCurrentAmps() {
+        if (mChargingCurrent > 0) {
+            return mChargingCurrent / 1_000_000f;
+        } else if (mChargingWattage > 0 && mChargingVoltage > 0) {
+            float watts = mChargingWattage / 1_000_000f;
+            float volts = mChargingVoltage / 1_000_000f;
+            if (volts > 0f) {
+                return watts / volts;
+            }
+        }
+        return -1f;
+    }
+
     protected String computePowerChargingStringIndication() {
         if (mPowerCharged) {
             return mContext.getResources().getString(R.string.keyguard_charged);
@@ -1284,22 +1301,37 @@ public class KeyguardIndicationController {
 
         final boolean hasChargingTime = mChargingTimeRemaining > 0;
         int chargingId;
-        if (mPowerPluggedInWired) {
+        final float currentAmps = getChargingCurrentAmps();
+        if (currentAmps > 0f) {
+            if (currentAmps > 8.0f) {
+                chargingId = hasChargingTime
+                        ? R.string.keyguard_indication_superfast_charging_time
+                        : R.string.keyguard_plugged_in_superfast_charging;
+            } else if (currentAmps >= 2.0f) {
+                chargingId = hasChargingTime
+                        ? R.string.keyguard_indication_fast_maybe_charging_time
+                        : R.string.keyguard_plugged_in_fast_maybe_charging;
+            } else {
+                chargingId = hasChargingTime
+                        ? R.string.keyguard_indication_yuki_slow_charging_time
+                        : R.string.keyguard_plugged_in_yuki_slow_charging;
+            }
+        } else if (mPowerPluggedInWired) {
             switch (mChargingSpeed) {
                 case BatteryStatus.CHARGING_FAST:
                     chargingId = hasChargingTime
-                            ? R.string.keyguard_indication_charging_time_fast
-                            : R.string.keyguard_plugged_in_charging_fast;
+                            ? R.string.keyguard_indication_fast_maybe_charging_time
+                            : R.string.keyguard_plugged_in_fast_maybe_charging;
                     break;
                 case BatteryStatus.CHARGING_SLOWLY:
                     chargingId = hasChargingTime
-                            ? R.string.keyguard_indication_charging_time_slowly
-                            : R.string.keyguard_plugged_in_charging_slowly;
+                            ? R.string.keyguard_indication_yuki_slow_charging_time
+                            : R.string.keyguard_plugged_in_yuki_slow_charging;
                     break;
                 default:
                     chargingId = hasChargingTime
-                            ? R.string.keyguard_indication_charging_time
-                            : R.string.keyguard_plugged_in;
+                            ? R.string.keyguard_indication_yuki_slow_charging_time
+                            : R.string.keyguard_plugged_in_yuki_slow_charging;
                     break;
             }
         } else if (mPowerPluggedInWireless) {
@@ -1316,13 +1348,38 @@ public class KeyguardIndicationController {
                     : R.string.keyguard_plugged_in;
         }
 
+        String batteryInfo = "";
+        final java.util.List<String> chargingDetails = new java.util.ArrayList<>();
+        if (mChargingCurrent >= 1_000_000) {
+            chargingDetails.add(String.format(java.util.Locale.US, "%.1fA",
+                    mChargingCurrent / 1_000_000f));
+        } else if (mChargingCurrent > 0) {
+            chargingDetails.add(String.format(java.util.Locale.US, "%.0fmA",
+                    mChargingCurrent / 1_000f));
+        }
+        if (mChargingWattage > 0) {
+            chargingDetails.add(String.format(java.util.Locale.US, "%.1fW",
+                    mChargingWattage / 1_000_000f));
+        }
+        if (mChargingVoltage > 0) {
+            chargingDetails.add(String.format(java.util.Locale.US, "%.1fV",
+                    mChargingVoltage / 1_000_000f));
+        }
+        if (mTemperature > 0) {
+            chargingDetails.add(String.format(java.util.Locale.US, "%.1f°C",
+                    mTemperature / 10f));
+        }
+        if (!chargingDetails.isEmpty()) {
+            batteryInfo = "\n" + TextUtils.join(" · ", chargingDetails);
+        }
+
         if (hasChargingTime) {
             String chargingTimeFormatted = Formatter.formatShortElapsedTimeRoundingUpToMinutes(
                     mContext, mChargingTimeRemaining);
             return mContext.getResources().getString(chargingId, chargingTimeFormatted,
-                    percentage);
+                    percentage) + batteryInfo;
         } else {
-            return mContext.getResources().getString(chargingId, percentage);
+            return mContext.getResources().getString(chargingId, percentage) + batteryInfo;
         }
     }
 
@@ -1467,7 +1524,10 @@ public class KeyguardIndicationController {
             mPowerPluggedInDock = status.isPluggedInDock() && isChargingOrFull;
             mPowerPluggedIn = isPowerPluggedIn(status, isChargingOrFull);
             mPowerCharged = status.isCharged();
+            mChargingCurrent = status.maxChargingCurrent;
+            mChargingVoltage = status.maxChargingVoltage;
             mChargingWattage = status.maxChargingWattage;
+            mTemperature = status.temperature;
             mChargingSpeed = status.getChargingSpeed(mContext);
             mChargingStatus = status.chargingStatus;
             mBatteryLevel = status.level;

@@ -1149,8 +1149,24 @@ public class AudioDeviceInventory {
             }
             final String key = DeviceInfo.makeDeviceListKey(btInfo.mAudioSystemDevice, address);
             final DeviceInfo di = mConnectedDevices.get(key);
+            if (di == null && btInfo.mProfile == BluetoothProfile.A2DP
+                    && event == BtHelper.EVENT_DEVICE_CONFIG_CHANGE) {
+                // Bluetooth still has this sink active, but audio policy rejected its connection
+                // while switching codecs (e.g. software LHDCv5 <-> offloaded SBC/LDAC). Retry
+                // with the new codec instead of leaving the sink without an audio route.
+                AudioService.sDeviceLogger.enqueue(new EventLogger.StringEvent(
+                        "A2DP config change for untracked device addr="
+                                + Utils.anonymizeBluetoothAddress(address)
+                                + ", retrying connection").printSlog(EventLogger.Event.ALOGW, TAG));
+                mmi.set(MediaMetrics.Property.EARLY_RETURN, "retry A2DP connection").record();
+                setBluetoothActiveDevice(new AudioDeviceBroker.BtDeviceInfo(btInfo,
+                        BluetoothProfile.STATE_CONNECTED),
+                        "onBluetoothDeviceConfigChange" /*eventSource*/);
+                return delayMs;
+            }
             if (di == null) {
                 Log.e(TAG, "invalid null DeviceInfo in onBluetoothDeviceConfigChange");
+
                 mmi.set(MediaMetrics.Property.EARLY_RETURN, "null DeviceInfo").record();
                 return delayMs;
             }

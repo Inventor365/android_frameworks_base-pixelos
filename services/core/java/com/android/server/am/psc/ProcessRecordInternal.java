@@ -1287,6 +1287,20 @@ public abstract class ProcessRecordInternal {
     }
 
     @GuardedBy("mServiceLock")
+    private boolean mHasActiveAudioPlayback;
+
+    /** Sets whether the process is currently playing audible audio. */
+    @GuardedBy("mServiceLock")
+    public void setHasActiveAudioPlayback(boolean hasActiveAudioPlayback) {
+        mHasActiveAudioPlayback = hasActiveAudioPlayback;
+    }
+
+    @GuardedBy("mServiceLock")
+    public boolean getHasActiveAudioPlayback() {
+        return mHasActiveAudioPlayback;
+    }
+
+    @GuardedBy("mServiceLock")
     public boolean isRunningRemoteAnimation() {
         return mRunningRemoteAnimation;
     }
@@ -1811,6 +1825,9 @@ public abstract class ProcessRecordInternal {
             pw.print(prefix); pw.print("hasTopUi="); pw.print(getHasTopUi());
             pw.print(" hasOverlayUi="); pw.print(getHasOverlayUi());
             pw.print(" runningRemoteAnimation="); pw.println(mRunningRemoteAnimation);
+        }
+        if (mHasActiveAudioPlayback) {
+            pw.print(prefix); pw.println("hasActiveAudioPlayback=true");
         }
         if (mHasForegroundActivities || mRepForegroundActivities) {
             pw.print(prefix);

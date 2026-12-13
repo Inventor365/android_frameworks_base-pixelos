@@ -1454,7 +1454,14 @@ public class OomAdjusterImpl extends OomAdjuster {
                 // short-fgs can't start FGS from the background.
                 newProcState = PROCESS_STATE_FOREGROUND_SERVICE;
 
+            } else if (app.getHasActiveAudioPlayback()) {
+                // Keep processes playing audible audio out of cached/frozen states.
+                adjType = "playing-audio";
+                newAdj = PERCEPTIBLE_APP_ADJ;
+                newProcState = PROCESS_STATE_FOREGROUND_SERVICE;
+
             } else if (app.getHasOverlayUi()) {
+
                 adjType = "has-overlay-ui";
                 newAdj = PERCEPTIBLE_APP_ADJ;
                 newProcState = PROCESS_STATE_IMPORTANT_FOREGROUND;
