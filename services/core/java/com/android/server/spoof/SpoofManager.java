@@ -1042,14 +1042,23 @@ public class SpoofManager {
         names.add("ro.vendor.api_level");
         for (String part : PIF_PARTITIONS) {
             final String prefix = "ro." + part + ".build.";
-            names.add(prefix + "id");
+            // ro.odm.build.{id,type,tags} are labeled vendor_default_prop (unreadable from
+            // system_server under Treble; bionic custom_rom_hide covers them dynamically).
+            if (!"odm".equals(part)) {
+                names.add(prefix + "id");
+                names.add(prefix + "type");
+                names.add(prefix + "tags");
+            }
             names.add(prefix + "fingerprint");
-            names.add(prefix + "type");
-            names.add(prefix + "tags");
             names.add(prefix + "version.incremental");
-            names.add(prefix + "security_patch");
-            names.add(prefix + "version.security_patch");
-            names.add(prefix + "version.real_security_patch");
+            if ("vendor".equals(part)) {
+                names.add(prefix + "security_patch");
+            } else if (!"odm".equals(part) && !"odm_dlkm".equals(part)
+                    && !"vendor_dlkm".equals(part)) {
+                names.add(prefix + "security_patch");
+                names.add(prefix + "version.security_patch");
+                names.add(prefix + "version.real_security_patch");
+            }
         }
         for (String[] rule : exact) {
             names.add(rule[0]);
