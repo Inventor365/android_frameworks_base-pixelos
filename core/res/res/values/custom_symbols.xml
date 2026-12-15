@@ -128,20 +128,6 @@
    <!-- Defines the actions shown in advanced reboot submenu -->
    <java-symbol type="array" name="config_restartActionsList" />
 
-    <!-- ActionUtils -->
-    <java-symbol type="anim" name="last_app_in" />
-    <java-symbol type="anim" name="last_app_out" />
-    <java-symbol type="string" name="app_killed_message" />
-
-    <!-- Pocket Lock & Pocket Service -->
-    <java-symbol type="layout" name="pocket_lock_view" />
-    <java-symbol type="string" name="config_pocketBridgeSysfsInpocket" />
-    <java-symbol type="bool" name="config_pocketModeSupported" />
-    <java-symbol type="bool" name="config_pocketUseLightSensor" />
-    <java-symbol type="string" name="config_pocketJudgeVendorSensorName" />
-    <java-symbol type="dimen" name="config_pocketJudgeVendorSensorValue" />
-    <java-symbol type="string" name="config_pocketJudgeVendorProximitySensorName" />
-
     <!-- Pinned above the auto-assigned range so aapt2 does not fill framework ID gaps. -->
     <java-symbol type="string" name="config_lightFontFamily" id="0x0104f000" />
     <java-symbol type="string" name="config_regularFontFamily" id="0x0104f001" />
@@ -156,4 +142,48 @@
 
     <!-- Whether OverScroller reports flings to the "flingboost" service -->
     <java-symbol type="bool" name="config_flingBoost" id="0x0111f002" />
+
+    <!-- ActionUtils (pinned to preserve private framework-res IDs for prebuilt Google APKs) -->
+    <java-symbol type="anim" name="last_app_in" id="0x010af000" />
+    <java-symbol type="anim" name="last_app_out" id="0x010af001" />
+    <java-symbol type="string" name="app_killed_message" id="0x0104f002" />
+
+    <!-- Pocket Lock & Pocket Service (pinned to preserve private framework-res IDs) -->
+    <java-symbol type="id" name="background_overlay" id="0x0102f000" />
+    <java-symbol type="id" name="pocket_mode_container" id="0x0102f001" />
+    <java-symbol type="id" name="pocket_mode_content" id="0x0102f002" />
+    <java-symbol type="id" name="pocket_mode_title" id="0x0102f003" />
+    <java-symbol type="id" name="pocket_mode_illustration" id="0x0102f004" />
+    <java-symbol type="id" name="pocket_mode_instructions_container" id="0x0102f005" />
+    <java-symbol type="id" name="pocket_mode_instructions_title" id="0x0102f006" />
+    <java-symbol type="id" name="pocket_mode_instructions_steps" id="0x0102f007" />
+    <java-symbol type="id" name="pocket_mode_instruction_step1" id="0x0102f008" />
+    <java-symbol type="id" name="pocket_mode_instruction_step2" id="0x0102f009" />
+    <java-symbol type="style" name="PocketModeTitle" id="0x0103f000" />
+    <java-symbol type="style" name="PocketModeInstructionsTitle" id="0x0103f001" />
+    <java-symbol type="style" name="PocketModeInstructionStep" id="0x0103f002" />
+    <java-symbol type="string" name="config_pocketBridgeSysfsInpocket" id="0x0104f003" />
+    <java-symbol type="string" name="config_pocketJudgeVendorSensorName" id="0x0104f004" />
+    <java-symbol type="string" name="config_pocketJudgeVendorProximitySensorName" id="0x0104f005" />
+    <java-symbol type="string" name="pocket_mode_title" id="0x0104f006" />
+    <java-symbol type="string" name="pocket_mode_illustration_description" id="0x0104f007" />
+    <java-symbol type="string" name="pocket_mode_instructions_header" id="0x0104f008" />
+    <java-symbol type="string" name="pocket_mode_instruction_step1" id="0x0104f009" />
+    <java-symbol type="string" name="pocket_mode_instruction_step2" id="0x0104f00a" />
+    <java-symbol type="dimen" format="float" name="config_pocketJudgeVendorSensorValue" id="0x0105f001" />
+    <java-symbol type="dimen" name="pocket_mode_illustration_width" id="0x0105f002" />
+    <java-symbol type="dimen" name="pocket_mode_illustration_height" id="0x0105f003" />
+    <java-symbol type="dimen" name="pocket_mode_illustration_margin_top" id="0x0105f004" />
+    <java-symbol type="dimen" name="pocket_mode_title_size" id="0x0105f005" />
+    <java-symbol type="dimen" name="pocket_mode_title_margin_horizontal" id="0x0105f006" />
+    <java-symbol type="dimen" name="pocket_mode_instructions_container_margin_horizontal" id="0x0105f007" />
+    <java-symbol type="dimen" name="pocket_mode_instructions_container_margin_top" id="0x0105f008" />
+    <java-symbol type="dimen" name="pocket_mode_instructions_title_size" id="0x0105f009" />
+    <java-symbol type="dimen" name="pocket_mode_instructions_steps_margin_top" id="0x0105f00a" />
+    <java-symbol type="dimen" name="pocket_mode_instructions_step_size" id="0x0105f00b" />
+    <java-symbol type="dimen" name="pocket_mode_instructions_step_margin_top" id="0x0105f00c" />
+    <java-symbol type="drawable" name="pocket_mode_illustration" id="0x0108f000" />
+    <java-symbol type="layout" name="pocket_lock_view" id="0x0109f000" />
+    <java-symbol type="bool" name="config_pocketModeSupported" id="0x0111f003" />
+    <java-symbol type="bool" name="config_pocketUseLightSensor" id="0x0111f004" />
 </resources>
