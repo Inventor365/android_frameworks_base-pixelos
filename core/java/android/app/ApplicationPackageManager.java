@@ -993,6 +993,13 @@ public class ApplicationPackageManager extends PackageManager {
             return true;
         }
 
+        // Dynamic StrongBox visibility follows active attestation keybox capability via
+        // mHasSystemFeatureCache (invalidated on keybox change) rather than static boot caches.
+        if (PackageManager.FEATURE_STRONGBOX_KEYSTORE.equals(name)
+                && Process.myUid() >= Process.FIRST_APPLICATION_UID) {
+            return mHasSystemFeatureCache.query(new HasSystemFeatureQuery(name, version));
+        }
+
         // We check for system features in the following order:
         //    * Build time-defined system features (constant, very efficient)
         //    * SDK-defined system features (cached at process start, very efficient)

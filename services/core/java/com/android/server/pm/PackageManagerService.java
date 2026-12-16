@@ -3037,6 +3037,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 return false;
             }
         }
+        if (PackageManager.FEATURE_STRONGBOX_KEYSTORE.equals(name)
+                && com.android.server.spoof.SpoofManager.shouldHideStrongBoxFeature()) {
+            final int callingUid = Binder.getCallingUid();
+            if (UserHandle.getAppId(callingUid) >= Process.FIRST_APPLICATION_UID) {
+                return false;
+            }
+        }
         final FeatureInfo feat = mAvailableFeatures.get(name);
         if (feat == null) {
             return false;
@@ -5794,14 +5801,22 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public @NonNull ParceledListSlice<FeatureInfo> getSystemAvailableFeatures() {
             // allow instant applications
             final int callingUid = Binder.getCallingUid();
-            final boolean filterRomFeatures =
-                    UserHandle.getAppId(callingUid) >= Process.FIRST_APPLICATION_UID
-                            && !AppsFilterBase.canCallerAccessHiddenPackages(
-                                    snapshotComputer(), callingUid);
+            final boolean isAppCaller =
+                    UserHandle.getAppId(callingUid) >= Process.FIRST_APPLICATION_UID;
+            final boolean filterRomFeatures = isAppCaller
+                    && !AppsFilterBase.canCallerAccessHiddenPackages(
+                            snapshotComputer(), callingUid);
+            final boolean hideStrongBox = isAppCaller
+                    && com.android.server.spoof.SpoofManager.shouldHideStrongBoxFeature();
             ArrayList<FeatureInfo> res = new ArrayList<>(mAvailableFeatures.size() + 1);
-            if (filterRomFeatures) {
+            if (filterRomFeatures || hideStrongBox) {
                 for (FeatureInfo feat : mAvailableFeatures.values()) {
-                    if (feat != null && AppsFilterBase.isHiddenRomFeature(feat.name)) {
+                    if (feat != null && filterRomFeatures
+                            && AppsFilterBase.isHiddenRomFeature(feat.name)) {
+                        continue;
+                    }
+                    if (feat != null && hideStrongBox
+                            && PackageManager.FEATURE_STRONGBOX_KEYSTORE.equals(feat.name)) {
                         continue;
                     }
                     res.add(feat);

@@ -105,6 +105,7 @@ public final class AppHidePolicyService extends SystemService
     private final Object mPresetLock = new Object();
 
     private volatile boolean mMasterEnabled = true;
+    private volatile String mDefaultImePackage = null;
     private volatile PolicySnapshot mSnapshot = PolicySnapshot.EMPTY;
     private volatile PackageManagerInternal mPmInternal;
     private volatile UserManagerInternal mUmInternal;
@@ -214,6 +215,7 @@ public final class AppHidePolicyService extends SystemService
 
         mStorage.ensureInitialized();
         refreshMasterToggle();
+        refreshDefaultImePackage();
         registerMasterToggleObserver();
 
         // Load persisted stats, preset cache, and config synchronously before apps launch
@@ -256,6 +258,38 @@ public final class AppHidePolicyService extends SystemService
         }
     }
 
+    private void refreshDefaultImePackage() {
+        try {
+            ContentResolver cr = mContext.getContentResolver();
+            String ime = Settings.Secure.getStringForUser(
+                    cr, Settings.Secure.DEFAULT_INPUT_METHOD, UserHandle.USER_SYSTEM);
+            mDefaultImePackage = extractPackageFromComponent(ime);
+        } catch (Throwable ignored) {
+            mDefaultImePackage = null;
+        }
+    }
+
+    @Nullable
+    private static String extractPackageFromComponent(@Nullable String flat) {
+        if (flat == null || flat.isEmpty()) return null;
+        int slash = flat.indexOf('/');
+        return slash > 0 ? flat.substring(0, slash) : flat;
+    }
+
+    private boolean isVisibleDefaultImeForCaller(@NonNull String caller, @NonNull String query,
+            @NonNull AppConfig appConfig, @NonNull PolicySnapshot snap) {
+        // Never hide the package advertised as Settings.Secure.DEFAULT_INPUT_METHOD to this
+        // caller (whether spoofed by a settings template or real) — otherwise getPackageInfo()
+        // contradicts Settings.Secure.DEFAULT_INPUT_METHOD.
+        String[] spoofed = new String[1];
+        if (resolveSpoofedSetting(caller, Settings.Secure.DEFAULT_INPUT_METHOD,
+                AppHideConstants.SETTINGS_SECURE, appConfig, snap, spoofed)) {
+            String spoofedPkg = extractPackageFromComponent(spoofed[0]);
+            if (query.equals(spoofedPkg)) return true;
+        }
+        return query.equals(mDefaultImePackage);
+    }
+
     private void registerMasterToggleObserver() {
         try {
             ContentResolver cr = mContext.getContentResolver();
@@ -272,6 +306,20 @@ public final class AppHidePolicyService extends SystemService
                                 notifyAccessibilitySpoofChanged(mSnapshot.a11ySpoofedCallers);
                                 schedulePriorityFilterSync();
                                 Slog.i(TAG, "Master toggle changed: " + mMasterEnabled);
+                            }
+                        }
+                    },
+                    UserHandle.USER_ALL);
+            cr.registerContentObserver(
+                    Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
+                    false,
+                    new ContentObserver(mBgHandler) {
+                        @Override
+                        public void onChange(boolean selfChange) {
+                            String prev = mDefaultImePackage;
+                            refreshDefaultImePackage();
+                            if (!java.util.Objects.equals(prev, mDefaultImePackage)) {
+                                clearUidCaches();
                             }
                         }
                     },
@@ -598,6 +646,9 @@ public final class AppHidePolicyService extends SystemService
 
     private boolean shouldHideInt(@NonNull String caller, @NonNull String query,
             @NonNull AppConfig appConfig, @NonNull PolicySnapshot snap) {
+        if (isVisibleDefaultImeForCaller(caller, query, appConfig, snap)) {
+            return false;
+        }
         // Play services modules are GMS code and get GMS's own visibility. As non-system
         // packages, whitelist mode would otherwise hide them, and the caller's GMS client
         // libraries (Cast, Maps, ...) retry the module load in a tight loop.

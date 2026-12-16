@@ -17,6 +17,7 @@ package com.android.server.spoof;
 
 import android.app.ActivityManager;
 import android.app.ActivityTaskManager;
+import android.app.ApplicationPackageManager;
 import android.app.TaskStackListener;
 import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
@@ -30,12 +31,22 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Process;
+import android.os.ServiceManager;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.security.maintenance.IKeystoreMaintenance;
 import android.security.pif.PlayIntegritySpoofService;
+import android.security.trickystore.AttestationUtils;
 import android.security.trickystore.TrickyStoreService;
 import android.util.Log;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 
 import com.android.internal.util.custom.PixelDeviceRepository;
 import com.android.server.security.rkp.DuckRkpManager;
@@ -156,7 +167,15 @@ public class SpoofManager {
     private final Context mContext;
     private ContentResolver mResolver;
     private ContentObserver mObserver;
+    private static volatile boolean sHideStrongBoxFeature = false;
+    private static final long KEYSTORE_SYNC_RETRY_MS = 2_000L;
+    private int mKeystoreSyncRetries = 0;
+
     private volatile boolean mReady = false;
+
+    public static boolean shouldHideStrongBoxFeature() {
+        return sHideStrongBoxFeature;
+    }
 
     public SpoofManager(Context context) {
         mContext = context;
@@ -173,6 +192,7 @@ public class SpoofManager {
                 refreshKey(key);
             }
             TrickyStoreService.getInstance().initialize();
+            syncKeystoreAttestationPolicy();
             if (!mActivated) return;
             seedDefaultTargetsIfUnset();
             killGmsFamily(false);
@@ -192,6 +212,7 @@ public class SpoofManager {
                 if (Settings.System.SPOOF_PIF_ENABLED.equals(last)) {
                     syncPifStaging();
                     PlayIntegritySpoofService.getInstance().loadConfig();
+                    syncKeystoreAttestationPolicy();
                     killGmsFamily(false);
                     Log.i(TAG, "PIF master toggle changed");
                     return;
@@ -199,6 +220,7 @@ public class SpoofManager {
                 if (Settings.System.SPOOF_TRICKYSTORE_ENABLED.equals(last)) {
                     if (mDuckRkp != null) mDuckRkp.onSettingsChanged(true);
                     TrickyStoreService.getInstance().initialize();
+                    syncKeystoreAttestationPolicy();
                     killGmsFamily(false);
                     Log.i(TAG, "TrickyStore master toggle changed");
                     return;
@@ -209,22 +231,28 @@ public class SpoofManager {
 
                 if (Settings.Secure.SPOOF_PIF_CONFIG.equals(last)) {
                     onPifConfigChanged();
+                    syncKeystoreAttestationPolicy();
                 } else if (Settings.Secure.PI_PHOTOS_SPOOF.equals(last)) {
                     restartPhotos();
+                } else if (Settings.Secure.SPOOF_TRICKYSTORE_TARGET.equals(last)) {
+                    syncKeystoreAttestationPolicy();
                 } else if (Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(last)) {
                     if (mDuckRkp != null) mDuckRkp.onSettingsChanged(false);
                     TrickyStoreService.getInstance().initialize();
+                    syncKeystoreAttestationPolicy();
                     if (mActivated) {
                         seedDefaultTargetsIfUnset();
                         killGmsFamily(false);
                     }
                 } else if (Settings.Secure.SPOOF_TRICKYSTORE_PATCH.equals(last)) {
                     TrickyStoreService.getInstance().initialize();
+                    syncKeystoreAttestationPolicy();
                     if (mActivated) {
                         killGmsFamily(false);
                     }
                 } else if (Settings.Secure.SPOOF_DUCK_RKP_ENABLED.equals(last)) {
                     if (mDuckRkp != null) mDuckRkp.onSettingsChanged(false);
+                    syncKeystoreAttestationPolicy();
                 }
             }
         };
@@ -251,8 +279,10 @@ public class SpoofManager {
             maybeSeedDefaultPif();
             seedDefaultTargetsIfUnset();
             syncPifStaging();
+            mHandler.post(this::syncKeystoreAttestationPolicy);
             scheduleFirstRefresh();
         } else {
+            mHandler.post(this::syncKeystoreAttestationPolicy);
             Log.i(TAG, "Spoofing deferred until Setup Wizard completes");
             registerProvisioningWatcher();
             registerSettingsWatcher();
@@ -360,6 +390,7 @@ public class SpoofManager {
         PlayIntegritySpoofService.getInstance().loadConfig();
         TrickyStoreService.getInstance().initialize();
         syncPifStaging();
+        syncKeystoreAttestationPolicy();
         scheduleFirstRefresh();
         killGmsFamily(true);
     }
@@ -1211,19 +1242,144 @@ public class SpoofManager {
     }
 
     public String getTrickyStoreKeyBox(int callingUid) {
-        if (!mActivated || !isTrickyStoreMasterEnabled() || !isTrickyStoreCaller(callingUid)) {
+        // Keybox signing happens natively inside keystore2; never expose private key PEMs
+        // to untrusted app processes.
+        if (UserHandle.getAppId(callingUid) != Process.SYSTEM_UID) {
             return null;
         }
+        if (!mActivated || !isTrickyStoreMasterEnabled()) {
+            return null;
+        }
+        return resolveActiveKeyboxXml();
+    }
+
+    private String resolveActiveKeyboxXml() {
         final DuckRkpManager duckRkp = mDuckRkp;
         if (duckRkp != null) {
             final long token = Binder.clearCallingIdentity();
             try {
-                return duckRkp.getKeybox();
+                String xml = duckRkp.getKeybox();
+                if (xml != null && !xml.trim().isEmpty()) {
+                    return xml;
+                }
             } finally {
                 Binder.restoreCallingIdentity(token);
             }
         }
         return getCached(Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX);
+    }
+
+    private static boolean keyboxHasStrongBoxIntermediate(String xml) {
+        if (xml == null || xml.isEmpty()) return false;
+        try {
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            int pos = 0;
+            while (true) {
+                int start = xml.indexOf("-----BEGIN CERTIFICATE-----", pos);
+                if (start < 0) break;
+                int end = xml.indexOf("-----END CERTIFICATE-----", start);
+                if (end < 0) break;
+                end += "-----END CERTIFICATE-----".length();
+                pos = end;
+                String pem = xml.substring(start, end);
+                X509Certificate cert = (X509Certificate) cf.generateCertificate(
+                        new ByteArrayInputStream(pem.getBytes(StandardCharsets.UTF_8)));
+                String subj = cert.getSubjectX500Principal().getName();
+                if (subj != null && subj.toUpperCase(java.util.Locale.US).contains("STRONGBOX")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private String[] buildDroidGuardIdOverrides() {
+        if (!mActivated || !isPifMasterEnabled()) return null;
+        final String config = getCached(Settings.Secure.SPOOF_PIF_CONFIG);
+        if (config == null || config.trim().isEmpty()) return null;
+        try {
+            JSONObject obj = new JSONObject(config);
+            if (!obj.optBoolean("spoofBuild", true)) return null;
+            List<String> list = new ArrayList<>(5);
+            String[][] keys = {
+                {"BRAND", "BRAND"},
+                {"DEVICE", "DEVICE"},
+                {"PRODUCT", "PRODUCT"},
+                {"MANUFACTURER", "MANUFACTURER"},
+                {"MODEL", "MODEL"},
+            };
+            for (String[] pair : keys) {
+                String v = obj.optString(pair[0], "");
+                if (v != null && !v.isEmpty()) {
+                    list.add(pair[1] + "=" + v);
+                }
+            }
+            return list.isEmpty() ? null : list.toArray(new String[0]);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void syncKeystoreAttestationPolicy() {
+        final boolean enabled = mActivated && isTrickyStoreMasterEnabled();
+        final String keyboxXml = enabled ? resolveActiveKeyboxXml() : null;
+        final boolean hasKeybox = keyboxXml != null && !keyboxXml.trim().isEmpty();
+
+        // Hide FEATURE_STRONGBOX_KEYSTORE from app processes while a TEE-only keybox
+        // (such as Duck RKP O=TEE) is active so detectors do not expect StrongBox-labeled
+        // intermediate certificates from a TEE-signed chain.
+        final boolean hideStrongBox = enabled && hasKeybox
+                && !keyboxHasStrongBoxIntermediate(keyboxXml);
+        if (sHideStrongBoxFeature != hideStrongBox) {
+            sHideStrongBoxFeature = hideStrongBox;
+            ApplicationPackageManager.invalidateHasSystemFeatureCache();
+        }
+
+        final String targets = enabled ? getCached(Settings.Secure.SPOOF_TRICKYSTORE_TARGET) : null;
+        final String patch = enabled ? getCached(Settings.Secure.SPOOF_TRICKYSTORE_PATCH) : null;
+        final String[] dgIds = enabled ? buildDroidGuardIdOverrides() : null;
+
+        byte[] vbh = null;
+        if (enabled) {
+            try {
+                vbh = AttestationUtils.getBootHash();
+            } catch (Throwable ignored) {
+            }
+            if (vbh == null || vbh.length != 32) {
+                String hex = SystemProperties.get("ro.boot.vbmeta.digest", "").trim();
+                if (hex.length() == 64) {
+                    try {
+                        byte[] parsed = new byte[32];
+                        for (int i = 0; i < 32; i++) {
+                            parsed[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+                        }
+                        vbh = parsed;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+
+        final long token = Binder.clearCallingIdentity();
+        try {
+            IBinder binder = ServiceManager.checkService("android.security.maintenance");
+            if (binder == null) {
+                if (mKeystoreSyncRetries < 10) {
+                    mKeystoreSyncRetries++;
+                    mHandler.postDelayed(this::syncKeystoreAttestationPolicy,
+                            KEYSTORE_SYNC_RETRY_MS);
+                }
+                return;
+            }
+            mKeystoreSyncRetries = 0;
+            IKeystoreMaintenance maint = IKeystoreMaintenance.Stub.asInterface(binder);
+            maint.setAttestationPolicy(enabled && hasKeybox, keyboxXml, targets, patch, vbh, dgIds);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed syncing attestation policy to keystore2", t);
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
     }
 
     public DuckRkpManager getDuckRkpManager() {
