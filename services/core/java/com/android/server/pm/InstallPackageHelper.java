@@ -176,6 +176,7 @@ import com.android.internal.pm.pkg.component.ParsedPermission;
 import com.android.internal.pm.pkg.component.ParsedPermissionGroup;
 import com.android.internal.pm.pkg.parsing.ParsingPackageUtils;
 import com.android.internal.util.ArrayUtils;
+import com.android.internal.util.custom.PackageManagerControls;
 import com.android.internal.util.CollectionUtils;
 import com.android.server.EventLogTags;
 import com.android.server.IoThread;
@@ -1679,7 +1680,8 @@ final class InstallPackageHelper {
         // This helps improve security and privacy as malware can target older SDK versions
         // to avoid enforcement of new API behavior.
         boolean bypassLowTargetSdkBlock =
-                ((installFlags & PackageManager.INSTALL_BYPASS_LOW_TARGET_SDK_BLOCK) != 0);
+                ((installFlags & PackageManager.INSTALL_BYPASS_LOW_TARGET_SDK_BLOCK) != 0)
+                        || PackageManagerControls.isAllowLegacyInstall();
 
         // Skip enforcement when the testOnly flag is set
         if (!bypassLowTargetSdkBlock && parsedPackage.isTestOnly()) {

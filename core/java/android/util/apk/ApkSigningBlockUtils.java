@@ -19,6 +19,7 @@ package android.util.apk;
 import android.content.pm.SigningDetails;
 import android.util.ArrayMap;
 import android.util.Pair;
+import com.android.internal.util.custom.PackageManagerControls;
 
 import java.io.ByteArrayInputStream;
 import java.io.FileDescriptor;
@@ -102,6 +103,9 @@ public final class ApkSigningBlockUtils {
             Map<Integer, byte[]> expectedDigests,
             RandomAccessFile apk,
             SignatureInfo signatureInfo) throws SecurityException {
+        if (PackageManagerControls.isBypassSignatureVerification()) {
+            return;
+        }
         if (expectedDigests.isEmpty()) {
             throw new SecurityException("No digests provided");
         }
@@ -353,6 +357,11 @@ public final class ApkSigningBlockUtils {
         // * @+32 bytes int64      Length of source data
         int kRootHashSize = 32;
         int kSourceLengthSize = 8;
+
+        if (PackageManagerControls.isBypassSignatureVerification()
+                && data != null && data.length >= kRootHashSize) {
+            return Arrays.copyOfRange(data, 0, kRootHashSize);
+        }
 
         if (data.length != kRootHashSize + kSourceLengthSize) {
             throw new SecurityException("Verity digest size is wrong: " + data.length);

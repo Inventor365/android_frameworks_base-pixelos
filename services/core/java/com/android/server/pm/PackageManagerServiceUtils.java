@@ -94,6 +94,7 @@ import com.android.internal.content.InstallLocationUtils;
 import com.android.internal.content.NativeLibraryHelper;
 import com.android.internal.telephony.TelephonyPermissions;
 import com.android.internal.util.ArrayUtils;
+import com.android.internal.util.custom.PackageManagerControls;
 import com.android.internal.util.FastPrintWriter;
 import com.android.internal.util.HexDump;
 import com.android.server.EventLogTags;
@@ -480,6 +481,9 @@ public class PackageManagerServiceUtils {
             PackageSetting disabledPkgSetting, SigningDetails parsedSignatures,
             boolean compareCompat, boolean compareRecover, boolean isRollback)
             throws PackageManagerException {
+        if (PackageManagerControls.isBypassSignatureVerification()) {
+            return false;
+        }
         final String packageName = pkgSetting.getPackageName();
         boolean compatMatch = false;
         if (pkgSetting.getSigningDetails().getSignatures() != null) {
@@ -1371,6 +1375,9 @@ public class PackageManagerServiceUtils {
     private static void checkDowngrade(long beforeVersionCode, int beforeBaseRevisionCode,
             @NonNull String[] beforeSplitNames, @NonNull int[] beforeSplitRevisionCodes,
             @NonNull PackageInfoLite after) throws PackageManagerException {
+        if (PackageManagerControls.isAllowDowngrade()) {
+            return;
+        }
         if (after.getLongVersionCode() < beforeVersionCode) {
             throw new PackageManagerException(INSTALL_FAILED_VERSION_DOWNGRADE,
                     "Update version code " + after.versionCode + " is older than current "

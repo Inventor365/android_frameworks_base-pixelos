@@ -127,6 +127,7 @@ import com.android.internal.pm.split.DefaultSplitAssetLoader;
 import com.android.internal.pm.split.SplitAssetDependencyLoader;
 import com.android.internal.pm.split.SplitAssetLoader;
 import com.android.internal.util.ArrayUtils;
+import com.android.internal.util.custom.PackageManagerControls;
 import com.android.internal.util.XmlUtils;
 
 import libcore.io.IoUtils;
@@ -619,7 +620,8 @@ public class ParsingPackageUtils {
             }
 
             final ParsingPackage pkg = result.getResult();
-            if (assets.containsAllocatedTable()) {
+            if (assets.containsAllocatedTable()
+                    && !PackageManagerControls.isBypassArscAlignment()) {
                 final ParseResult<?> deferResult = input.deferError(
                         "Targeting R+ (version " + Build.VERSION_CODES.R + " and above) requires"
                                 + " the resources.arsc of installed APKs to be stored uncompressed"

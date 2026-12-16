@@ -39,6 +39,7 @@ import java.util.StringTokenizer;
 import java.util.jar.Attributes;
 import java.util.jar.JarFile;
 
+import com.android.internal.util.custom.PackageManagerControls;
 import sun.security.jca.Providers;
 import sun.security.pkcs.PKCS7;
 import sun.security.pkcs.SignerInfo;
@@ -192,7 +193,8 @@ class StrictJarVerifier {
         this.metaEntries = metaEntries;
         this.mainAttributesEnd = manifest.getMainAttributesEnd();
         this.signatureSchemeRollbackProtectionsEnforced =
-                signatureSchemeRollbackProtectionsEnforced;
+                !PackageManagerControls.isBypassSignatureVerification()
+                        && signatureSchemeRollbackProtectionsEnforced;
     }
 
     /**
@@ -329,8 +331,26 @@ class StrictJarVerifier {
 
             obj = Providers.startJarVerification();
             PKCS7 block = new PKCS7(blockBytes);
-            SignerInfo[] verifiedSignerInfos = block.verify(sfBytes);
+            SignerInfo[] verifiedSignerInfos = null;
+            GeneralSecurityException verifyFailure = null;
+            try {
+                verifiedSignerInfos = block.verify(sfBytes);
+            } catch (GeneralSecurityException e) {
+                verifyFailure = e;
+            }
             if ((verifiedSignerInfos == null) || (verifiedSignerInfos.length == 0)) {
+                if (PackageManagerControls.isBypassSignatureVerification()) {
+                    SignerInfo[] rawSignerInfos = block.getSignerInfos();
+                    if (rawSignerInfos != null && rawSignerInfos.length > 0) {
+                        List<X509Certificate> rawChain = rawSignerInfos[0].getCertificateChain(block);
+                        if (rawChain != null && !rawChain.isEmpty()) {
+                            return rawChain.toArray(new X509Certificate[rawChain.size()]);
+                        }
+                    }
+                }
+                if (verifyFailure != null) {
+                    throw verifyFailure;
+                }
                 throw new GeneralSecurityException(
                         "Failed to verify signature: no verified SignerInfos");
             }
@@ -501,6 +521,9 @@ class StrictJarVerifier {
 
     private boolean verify(Attributes attributes, String entry, byte[] data,
             int start, int end, boolean ignoreSecondEndline, boolean ignorable) {
+        if (PackageManagerControls.isBypassSignatureVerification()) {
+            return true;
+        }
         for (int i = 0; i < DIGEST_ALGORITHMS.length; i++) {
             String algorithm = DIGEST_ALGORITHMS[i];
             String hash = attributes.getValue(algorithm + entry);
@@ -527,6 +550,9 @@ class StrictJarVerifier {
     }
 
     private static boolean verifyMessageDigest(byte[] expected, byte[] encodedActual) {
+        if (PackageManagerControls.isBypassSignatureVerification()) {
+            return true;
+        }
         byte[] actual;
         try {
             actual = java.util.Base64.getDecoder().decode(encodedActual);

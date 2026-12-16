@@ -53,6 +53,7 @@ import android.app.ActivityManager;
 import android.app.AppGlobals;
 import android.app.backup.BackupManager;
 import android.provider.SettingsSpoofBridge;
+import com.android.internal.util.custom.PackageManagerControls;
 import android.app.compat.CompatChanges;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
@@ -1644,6 +1645,9 @@ public class SettingsProvider extends ContentProvider {
             // Anyone can get the global settings, so no security checks.
             for (int i = 0; i < nameCount; i++) {
                 String name = names.get(i);
+                if (isHiddenCustomGlobalSettingForCaller(name)) {
+                    continue;
+                }
                 try {
                     enforceSettingReadable(name, SETTINGS_TYPE_GLOBAL,
                             UserHandle.getCallingUserId());
@@ -1674,9 +1678,28 @@ public class SettingsProvider extends ContentProvider {
         }
     }
 
+    private boolean isHiddenCustomGlobalSettingForCaller(String name) {
+        if (!PackageManagerControls.isHiddenGlobalSettingKey(name)) {
+            return false;
+        }
+        if (UserHandle.getAppId(Binder.getCallingUid()) < Process.FIRST_APPLICATION_UID) {
+            return false;
+        }
+        try {
+            ApplicationInfo ai = getCallingApplicationInfoOrThrow();
+            return !(ai.isSystemApp() || ai.isSignedWithPlatformKey());
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     private Setting getGlobalSetting(String name) {
         if (DEBUG) {
             Slog.v(LOG_TAG, "getGlobalSetting(" + name + ")");
+        }
+
+        if (isHiddenCustomGlobalSettingForCaller(name)) {
+            return null;
         }
 
         // Ensure the caller can access the setting.

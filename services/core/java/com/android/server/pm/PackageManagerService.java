@@ -201,6 +201,7 @@ import com.android.internal.pm.pkg.component.ParsedMainComponent;
 import com.android.internal.pm.pkg.parsing.ParsingPackageUtils;
 import com.android.internal.telephony.CarrierAppUtils;
 import com.android.internal.util.ArrayUtils;
+import com.android.internal.util.custom.PackageManagerControls;
 import com.android.internal.util.CollectionUtils;
 import com.android.internal.util.ConcurrentUtils;
 import com.android.internal.util.DumpUtils;
@@ -4552,6 +4553,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
         mAppsFilter.onSystemReady(LocalServices.getService(PackageManagerInternal.class));
         PlayStoreDetachPolicy.init(mContext, mHandler);
+        PackageManagerControls.init(mContext, mHandler);
 
         // Disable any carrier apps. We do this very early in boot to prevent the apps from being
         // disabled after already being started.

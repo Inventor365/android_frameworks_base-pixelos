@@ -209,6 +209,7 @@ import com.android.internal.os.SomeArgs;
 import com.android.internal.pm.pkg.parsing.ParsingPackageUtils;
 import com.android.internal.security.VerityUtils;
 import com.android.internal.util.ArrayUtils;
+import com.android.internal.util.custom.PackageManagerControls;
 import com.android.internal.util.CollectionUtils;
 import com.android.internal.util.FrameworkStatsLog;
 import com.android.internal.util.IndentingPrintWriter;
@@ -3143,6 +3144,9 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
     }
 
     private boolean shouldUseVerificationService() {
+        if (PackageManagerControls.isDisableVerificationAgent()) {
+            return false;
+        }
         if (!isVerificationServiceEnabled()) {
             return false;
         }
@@ -4827,7 +4831,8 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
                     existing.getLongVersionCode());
             final SigningDetails signingDetails =
                     unsafeGetCertsWithoutVerification(existing.getBaseApkPath());
-            if (!mSigningDetails.signaturesMatchExactly(signingDetails)) {
+            if (!PackageManagerControls.isBypassSignatureVerification()
+                    && !mSigningDetails.signaturesMatchExactly(signingDetails)) {
                 throw new PackageManagerException(INSTALL_FAILED_INVALID_APK,
                         "Existing signatures are inconsistent");
             }
@@ -5167,7 +5172,8 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
     private void assertApkConsistentLocked(String tag, ApkLite apk)
             throws PackageManagerException {
         assertPackageConsistentLocked(tag, apk.getPackageName(), apk.getLongVersionCode());
-        if (!mSigningDetails.signaturesMatchExactly(apk.getSigningDetails())) {
+        if (!PackageManagerControls.isBypassSignatureVerification()
+                && !mSigningDetails.signaturesMatchExactly(apk.getSigningDetails())) {
             throw new PackageManagerException(INSTALL_FAILED_INVALID_APK,
                     tag + " signatures are inconsistent");
         }
@@ -5374,7 +5380,8 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
                 throw new PackageManagerException(
                         INSTALL_FAILED_INVALID_APK, "Failed to verify SDM signatures");
             }
-            if (!expectedSigningDetails.signaturesMatchExactly(verified.getResult())) {
+            if (!PackageManagerControls.isBypassSignatureVerification()
+                    && !expectedSigningDetails.signaturesMatchExactly(verified.getResult())) {
                 throw new PackageManagerException(
                         INSTALL_FAILED_INVALID_APK, "SDM signatures are inconsistent with APK");
             }
